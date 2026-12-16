@@ -1,13 +1,27 @@
+import {cpSync} from 'node:fs'
+import {fileURLToPath} from 'node:url'
 import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 import { lodgingSchema } from './src/seo/structuredData.js'
 import { seoConfig } from './src/seo/config.js'
 
 export default defineConfig(({ mode }) => ({
+  build: {copyPublicDir: !['preview','owner-review'].includes(mode),
+    outDir: mode === 'owner-review' ? 'dist-owner-review' : 'dist'},
+  resolve: {
+    alias: {
+      '@customer-data': fileURLToPath(new URL(mode === 'preview' ? './src/previewData.js' : './src/customerData.js', import.meta.url)),
+    },
+  },
   plugins: [
     react(),
     {
       name: 'thewayhome-crawl-files',
+      writeBundle({dir}) {
+        if (['preview','owner-review'].includes(mode)) {
+          cpSync('public', dir, {recursive:true, filter:path => !path.endsWith('design-reference.png')})
+        }
+      },
       apply: 'build',
       generateBundle() {
         const isLive = mode === seoConfig.launchMode
@@ -52,6 +66,14 @@ export default defineConfig(({ mode }) => ({
       enforce: 'post',
       apply: 'build',
       generateBundle(_options, bundle) {
+        if (mode === 'preview') {
+          for (const chunk of Object.values(bundle)) {
+            if (chunk.type === 'chunk' && chunk.moduleIds.some(id => /firebase|AdminLogin|AdminDashboard/i.test(id))) {
+              this.error('Unexpected backend or admin code in preview')
+            }
+          }
+          return
+        }
         const homepage = bundle['index.html']
 
         if (!homepage || homepage.type !== 'asset') {
@@ -90,6 +112,11 @@ export default defineConfig(({ mode }) => ({
     {
       name: 'thewayhome-seo',
       transformIndexHtml() {
+        if (mode === 'owner-review') return [{tag:'meta',attrs:{name:'robots',content:'noindex, nofollow'},injectTo:'head-prepend'}]
+        if (mode === 'preview') return [
+          {tag:'meta', attrs:{name:'robots',content:'noindex, nofollow'}, injectTo:'head-prepend'},
+          {tag:'meta', attrs:{'http-equiv':'Content-Security-Policy',content:"connect-src 'none'; form-action 'none'; base-uri 'none'"}, injectTo:'head-prepend'},
+        ]
         const canonicalTags = mode === seoConfig.launchMode
           ? [
               {

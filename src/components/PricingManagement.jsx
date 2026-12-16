@@ -2,7 +2,7 @@ import {AdminAccordion, Option} from './AdminAccordion.jsx'
 import {defaultVat} from '../../functions/pricing.js'
 import {zar} from '../utils/zar.js'
 import VatSettings from './VatSettings.jsx'
-import {localFinance} from '../firebase.js'
+import {financeEnabled} from '../firebase.js'
 
 import { useEffect, useState } from 'react'
 
@@ -186,7 +186,7 @@ export default function PricingManagement({vatDirty, setVatDirty}) {
   const vat = settings.vat ?? defaultVat
   const vatSummary = [vat.enabled ? 'Enabled' : 'Disabled', vat.bps / 100 + '%',
     'VAT ' + vat.method].join(' · ')
-  const rateSummary = savedRate == null ? 'Rate unavailable' : localFinance && !settings.version
+  const rateSummary = savedRate == null ? 'Rate unavailable' : financeEnabled && !settings.version
     ? 'Save a standard rate to start' : zar(savedRate * 100) + ' per person per night'
 
   return (
@@ -436,7 +436,7 @@ export default function PricingManagement({vatDirty, setVatDirty}) {
             </div>
           </fieldset>
         </Option>
-        {localFinance && <Option title="VAT Settings" summary={vatSummary}>
+        {financeEnabled && <Option title="VAT Settings" summary={vatSummary}>
           <VatSettings key={settings.version} settings={settings} dirty={vatDirty}
             setDirty={setVatDirty} locked={saving || Number(settings.nightlyRate) !== savedRate}
             refresh={async () => {

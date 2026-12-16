@@ -87,6 +87,7 @@ export function execute(db, command, actorUid) {
       const {deadline,registration} = await preferences(tx,db,command.checkIn)
       const deposit = validatedDeposit(total, command)
       tx.create(sourceRef, {...manualRequest(command, audit.recordedAt),
+        ...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}),
         quotation:original, quotedTotal:original.grossCents / 100, agreedTotal:total / 100, accountId, financeRevision: operationId})
       tx.create(db.collection('bookingAccounts').doc(accountId), {
         requestId: sourceId, bookingId: null, manualCreation: true, deadline, registration, sourceCreatedAt: audit.recordedAt, currency: 'ZAR',

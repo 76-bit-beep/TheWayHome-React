@@ -31,7 +31,7 @@ export function submitRequest(db, data) {
     const availability = await tx.getAll(...nights.map(day => db.doc('publicAvailability/' + day)))
     requireValid(availability.every(doc => !doc.exists), 'Dates no longer available', 'failed-precondition')
     const paymentTerms = await preferences(tx,db,checkIn)
-    tx.create(db.doc('bookingRequests/' + operationId), {...guest, paymentTerms, status:'pending', createdAt:FieldValue.serverTimestamp(),
+    tx.create(db.doc('bookingRequests/' + operationId), {...guest, ...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}), paymentTerms, status:'pending', createdAt:FieldValue.serverTimestamp(),
       quotedTotal:snapshot.grossCents / 100, quotation:snapshot, priceBreakdown:price.breakdown,
       currency:'ZAR', nights:price.nights, minimumStay:price.minimumStay})
     return {requestId:operationId}

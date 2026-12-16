@@ -129,6 +129,7 @@ function AdminLogin() {
         Administrator Login
       </h2>
 
+      {import.meta.env.MODE === 'owner-review' && <p>Owner review · Test bookings only</p>}
       <form onSubmit={handleLogin}>
         <label htmlFor="admin-email">
           Email

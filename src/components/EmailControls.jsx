@@ -2,7 +2,7 @@ import {useState} from 'react'
 import {finance} from '../utils/adminFinance.js'
 
 const labels={
-  awaiting:'Awaiting document',queued:'Queued',processing:'Processing',captured:'Captured locally',
+  awaiting:'Awaiting document',queued:'Queued',processing:'Processing',captured:import.meta.env.MODE === 'owner-review'?'Test capture':'Captured locally',
   accepted:'Accepted by mail server',failed:'Failed',uncertain:'Delivery uncertain',review:'Review required'
 }
 const timestamp=new Intl.DateTimeFormat('en-ZA',{timeZone:'Africa/Johannesburg',dateStyle:'medium',timeStyle:'short'})
@@ -29,7 +29,7 @@ export default function EmailControls({doc,refresh}) {
       return
     }
     const warning=state==='uncertain'?'The previous attempt may have succeeded. Confirm you reviewed it. ':''
-    if(!window.confirm(warning+action+' for '+recipient+'? Local capture only. No email will be sent.'))return
+    if(!window.confirm(warning+action+' for '+recipient+'? Test capture only. No email will be sent.'))return
     setBusy(true)
     try {
       await finance({type:retry?'retryEmail':'resendEmail',id:doc.id,revision,reason,confirmed:true,

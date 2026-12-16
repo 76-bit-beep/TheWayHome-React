@@ -1,0 +1,25 @@
+{
+  "hosting": {
+    "site": "thewayhome-f20bd-review",
+    "public": "dist-owner-review",
+    "ignore": ["**/.*","**/node_modules/**","**/design-reference.png"],
+    "headers": [
+      {"source":"**","headers":[
+        {"key":"X-Robots-Tag","value":"noindex, nofollow"},
+        {"key":"Cache-Control","value":"no-store"},
+        {"key":"X-Frame-Options","value":"DENY"}
+      ]}
+    ],
+    "rewrites": [
+      {"source":"/admin","destination":"/admin/index.html"},
+      {"source":"/admin/**","destination":"/admin/index.html"},
+      {"source":"**","destination":"/index.html"}
+    ]
+  },
+  "firestore": [{"database":"owner-review","rules":"firestore.review.rules","location":"africa-south1"}],
+  "functions": {
+    "source":"functions",
+    "runtime":"nodejs22",
+    "ignore":["node_modules",".git",".env*","*.log","*.local"]
+  }
+}

@@ -66,11 +66,11 @@ export default function Invoices({style,bookings}) {
   const matches=rows.filter(row=>(row.reference+' '+row.customer.name).toLowerCase().includes(query.trim().toLowerCase()))
   return <details className="admin-advanced invoices" style={style} onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>Invoices</summary>
-    <small>Local test capture only. No external email delivery.</small>
+    <small>Test capture only. No external email delivery.</small>
     <label>Search invoices<input type="search" placeholder="Reference or customer name" value={query} onChange={e=>setQuery(e.target.value)}/></label>
     <button className="invoice-action" onClick={refresh}>Refresh invoices</button>
     <p role="status">{message || (rows.length && !matches.length?'No matching invoices.':'')}</p>
-    <AdminAccordion>{matches.map(row=><Option key={row.reference} title={row.reference+' · '+row.customer.name}
+    <AdminAccordion>{matches.map(row=><Option key={row.reference} title={(import.meta.env.MODE === 'owner-review' ? 'TEST · ' : '')+row.reference+' · '+row.customer.name}
       summary={<>
         Total {zar(row.total)} · Net received {zar(row.received)} · Outstanding {zar(row.balance)}
         <br/>{row.status} {row.balance>0 && ' · Due '+row.deadline} {row.overdue && <strong className="overdue">Overdue</strong>}

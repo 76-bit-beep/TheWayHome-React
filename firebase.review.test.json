@@ -1,0 +1,12 @@
+{
+  "firestore":{"rules":"firestore.review.rules"},
+  "functions":{"source":"functions","runtime":"nodejs22"},
+  "emulators":{
+    "auth":{"host":"127.0.0.1","port":19098},
+    "functions":{"host":"127.0.0.1","port":15003},
+    "firestore":{"host":"127.0.0.1","port":18082},
+    "hub":{"host":"127.0.0.1","port":14403},
+    "logging":{"host":"127.0.0.1","port":14503},
+    "ui":{"enabled":false}
+  }
+}

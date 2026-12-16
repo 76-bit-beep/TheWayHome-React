@@ -9,7 +9,11 @@ const isAdminPage = window.location.pathname
   .endsWith('/admin')
 
 const loadPage = async () => {
-  const {default: Page} = isAdminPage
+  if (import.meta.env.MODE === 'preview' && /\/admin(?:\/|$)/i.test(window.location.pathname)) {
+    document.getElementById('root').textContent = 'Admin access is unavailable in preview mode.'
+    return
+  }
+  const {default: Page} = import.meta.env.MODE !== 'preview' && isAdminPage
     ? await import('./components/AdminLogin.jsx')
     : await import('./App.jsx')
 

@@ -11,6 +11,8 @@
     "test:browser": "firebase emulators:exec --config firebase.test.json --project demo-thewayhome --only auth,functions,firestore \"node tests/finance.browser.mjs\"",
     "test:refunds": "firebase emulators:exec --config firebase.test.json --project demo-thewayhome --only auth,functions,firestore \"node tests/refunds.browser.mjs\"",
     "test:invoices": "firebase emulators:exec --config firebase.test.json --project demo-thewayhome --only auth,functions,firestore \"node tests/invoices.browser.mjs\"",
+    "test:review": "firebase emulators:exec --config firebase.review.test.json --project demo-thewayhome --only auth,functions,firestore \"node tests/review.browser.mjs\"",
+    "build:review": "vite build --mode owner-review",
     "test:local": "node tests/run-local.mjs",
     "dev": "vite",
     "build": "vite build",

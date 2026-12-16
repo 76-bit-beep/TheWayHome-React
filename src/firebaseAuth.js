@@ -3,12 +3,12 @@ import {
   connectAuthEmulator
 } from 'firebase/auth'
 
-import {app} from './firebase.js'
+import {app,ownerReview} from './firebase.js'
 
 export const auth = getAuth(app)
 
 if (import.meta.env?.DEV) {
-  connectAuthEmulator(auth, 'http://127.0.0.1:9099', {
+  connectAuthEmulator(auth, ownerReview ? 'http://127.0.0.1:19098' : 'http://127.0.0.1:9099', {
     disableWarnings: true
   })
 }

@@ -18,7 +18,7 @@ export function message(doc,bytes,to=doc.delivery.to) {
   const {reference,stage,customer,business:b,checkIn,checkOut,guests,deadline,delivery}=doc
   const paid=stage==='paid'
   requireValid(mailbox(to) && (paid ? mailbox(delivery.bcc) : delivery.bcc===null)
-    && /^[A-Z][A-Z0-9]{0,11}-\d{4}-\d{4,}$/.test(reference),'Invalid email details')
+    && /^(?:TEST-)?[A-Z][A-Z0-9]{0,11}-\d{4}-\d{4,}$/.test(reference),'Invalid email details')
   const heading=paid?'Full payment received':'Booking confirmed'
   const subject=heading+' – The Way Home | '+reference
   const nights=(Date.parse(checkOut)-Date.parse(checkIn))/86400000

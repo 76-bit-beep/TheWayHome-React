@@ -1,16 +1,13 @@
 import Bill from './Bill.jsx'
-import {terms} from '../../functions/pricing.js'
+import {terms, quotation} from '../../functions/pricing.js'
 import {zar} from '../utils/zar.js'
-import {finance} from '../utils/adminFinance.js'
+import {loadPricing, watchPricing, watchAvailability, latestAvailability, submitRequest} from '@customer-data'
 
 import {useEffect, useEffectEvent, useState} from 'react'
-import {addDoc, doc, collection, getDocsFromServer, onSnapshot, serverTimestamp} from 'firebase/firestore'
-import {db, localFinance} from '../firebase.js'
-import {
-  loadPricing,
-  quotation
-} from '../utils/pricing.js'
 import './BookingModal.css'
+
+const review = import.meta.env.MODE === 'owner-review'
+const demo = import.meta.env.MODE === 'preview'
 
 
 
@@ -105,9 +102,8 @@ function BookingModal({isOpen, onClose}) {
         if (active && current === generation) setPricingLoading(false)
       }
     }
-    const stop = localFinance ? onSnapshot(doc(db,'pricingSettings','default'), refresh,
-      () => {setPricingError('Unable to load current pricing.'); setPricingLoading(false)}) : null
-    if (!localFinance) refresh()
+    const stop = watchPricing(refresh,
+      () => {setPricingError('Unable to load current pricing.'); setPricingLoading(false)})
     return () => {active = false; stop?.()}
   }, [isOpen])
 
@@ -123,12 +119,9 @@ function BookingModal({isOpen, onClose}) {
   useEffect(() => {
     if (!isOpen) return
 
-    const unsubscribe = onSnapshot(
-      collection(db, 'publicAvailability'),
-      (snapshot) => {
-        updateAvailability(new Set(snapshot.docs
-          .filter((item) => item.data().status === 'confirmed')
-          .map((item) => item.id)))
+    const unsubscribe = watchAvailability(
+      (nights) => {
+        updateAvailability(nights)
         setAvailabilityLoading(false)
         setAvailabilityError('')
       },
@@ -353,10 +346,7 @@ if (!bookingPrice) {
     try {
       // Read fresh availability from the server before creating a request.
       // The admin's atomic acceptance transaction remains the final safeguard.
-      const availability = await getDocsFromServer(collection(db, 'publicAvailability'))
-      const latestBlocked = new Set(availability.docs
-        .filter((item) => item.data().status === 'confirmed')
-        .map((item) => item.id))
+      const latestBlocked = await latestAvailability()
       setBlockedNights(latestBlocked)
 
       if (getOccupiedNights(checkIn, checkOut).some((night) => latestBlocked.has(night))) {
@@ -395,29 +385,11 @@ if (
   return
 }
 
-if (localFinance) {
-  await finance({type:'request', guestName:guestName.trim(), email:email.trim(), phone:phone.trim(),
-    guests:Number(guests), checkIn:dateKey(checkIn), checkOut:dateKey(checkOut),
-    notes:message.trim(), snapshot:latestBookingPrice.snapshot})
-} else await addDoc(collection(db, 'bookingRequests'), {
-  guestName:guestName.trim(),
-  email:email.trim(),
-  phone:phone.trim(),
-  guests:Number(guests),
-  checkIn:dateKey(checkIn),
-  checkOut:dateKey(checkOut),
-  notes:message.trim(),
-
-  // Booking price at the time of submission
-  quotedTotal:latestBookingPrice.total,
-  currency:latestBookingPrice.currency,
-  nights:latestBookingPrice.nights,
-  minimumStay:1,
-  priceBreakdown:latestBookingPrice.breakdown,
-
-  status:'pending',
-  createdAt:serverTimestamp()
-})
+      await submitRequest({
+        guestName:guestName.trim(), email:email.trim(), phone:phone.trim(),
+        guests:Number(guests), checkIn:dateKey(checkIn), checkOut:dateKey(checkOut),
+        notes:message.trim()
+      }, latestBookingPrice)
 
       setSubmitted(true)
       setPreview(false)
@@ -487,10 +459,10 @@ if (localFinance) {
         <h2 id="booking-title">The Cottage</h2>
 
         <p className="booking-subtitle">
-          Select your preferred booking dates
+          {review ? 'Owner review — Test bookings only. Use fictional details.' : demo ? 'Preview Mode — No real bookings. Use sample contact details.' : 'Select your preferred booking dates'}
         </p>
 
-        {availabilityLoading && <p role="status">Checking live availability...</p>}
+        {availabilityLoading && <p role="status">Checking availability...</p>}
         {availabilityError && <p role="alert" style={{color:'#b00020'}}>{availabilityError}</p>}
         <p style={{fontSize:'13px',color:'#435b72'}}>
           Unavailable nights are marked as booked. A booked date may still be selected as checkout.
@@ -892,7 +864,7 @@ if (localFinance) {
 
             <p style={{fontWeight:'bold'}}>
               Please review your booking details before submitting.
-              Your reservation is not confirmed until the owners approve it.
+              {review ? 'This test request is saved for owner review only.' : demo ? 'This simulation will not send or save your details.' : 'Your reservation is not confirmed until the owners approve it.'}
             </p>
 
             <button
@@ -913,7 +885,7 @@ if (localFinance) {
               onClick={handleSubmitBooking}
               disabled={submitting || submitted || availabilityLoading || Boolean(availabilityError)}
             >
-              {submitting ? 'Submitting...' : 'Submit Booking Request'}
+              {submitting ? 'Submitting...' : demo ? 'Simulate Booking Request' : 'Submit Booking Request'}
             </button>
           </div>
         )}
@@ -940,6 +912,13 @@ if (localFinance) {
               color:'#175b35'
             }}
           >
+            {review ? <>
+              <h3>Test booking request submitted</h3>
+              <p>Saved for owner review only. No real reservation or email will follow.</p>
+            </> : demo ? <>
+              <h3>Booking simulation complete</h3>
+              <p>No reservation was made. Your details were not saved or sent, and the dates remain available.</p>
+            </> : <>
             <h3>Booking Request Submitted!</h3>
 
             <p>
@@ -953,7 +932,7 @@ if (localFinance) {
 
             <p>
               No booking has been confirmed yet.
-            </p>
+            </p></>}
           </div>
         )}
 
@@ -970,13 +949,13 @@ if (localFinance) {
 
         {/* BOOKING DISCLAIMER */}
 
-              <p className="booking-disclaimer">
+      {!demo && !review && <p className="booking-disclaimer">
         Prices are calculated using the current standard
         and seasonal rates. Availability and final pricing
         must be confirmed by the owners. Submitting a
         booking request does not guarantee a reservation.
         No automatic email or WhatsApp confirmation is sent.
-      </p>
+      </p>}
       </div>
     </div>
   )

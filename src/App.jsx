@@ -1,23 +1,14 @@
-import {terms, validateRates} from '../functions/pricing.js'
+import {watchAvailability, watchRate} from '@customer-data'
 import {decimal} from './utils/depositInput.js'
 import { useState, useEffect, lazy, Suspense } from 'react'
-import { collection, doc, onSnapshot } from 'firebase/firestore'
-import { db, localFinance } from './firebase.js'
 import './App.css'
 
+const demo = import.meta.env.MODE === 'preview'
 const BookingModal = lazy(() => import('./components/BookingModal.jsx'))
 
 function StandardRate() {
   const [rate, setRate] = useState(null)
-  useEffect(() => onSnapshot(doc(db, 'pricingSettings', 'default'), {includeMetadataChanges:true}, snapshot => {
-    if (snapshot.metadata.fromCache) return setRate(null)
-    try {
-      const settings = snapshot.data()
-      validateRates(settings, [])
-      if (!localFinance && settings.vat?.enabled) return setRate(null)
-      setRate(terms(settings.nightlyRate, settings.vat).grossCents)
-    } catch { setRate(null) }
-  }, () => setRate(null)), [])
+  useEffect(() => watchRate(setRate), [])
   return rate ? <p>Standard rate R{decimal(rate)} per person per night. Two-person minimum charge. Seasonal rates may apply.</p> : null
 }
 
@@ -68,25 +59,17 @@ function CalendarPreview() {
 
   // Listen for live availability changes
   useEffect(() => {
-    const unsubscribe = onSnapshot(
-      collection(db, 'publicAvailability'),
-      { includeMetadataChanges: true },
-      snapshot => {
-        const unavailable = new Set()
-
-        snapshot.forEach(document => {
-          unavailable.add(document.id)
-        })
-
+    const unsubscribe = watchAvailability(
+      (unavailable, fromCache) => {
         setBookedDates(unavailable)
         setLoading(false)
-        setError(snapshot.metadata.fromCache)
+        setError(fromCache)
       },
       err => {
         console.error('Availability error:', err)
         setError(true)
         setLoading(false)
-      }
+      }, true
     )
 
     return () => unsubscribe()
@@ -246,7 +229,7 @@ function CalendarPreview() {
           ? 'Checking availability...'
           : error
             ? 'Live availability temporarily unavailable.'
-            : 'Live availability — bookings subject to approval.'}
+            : demo ? 'Sample availability — no real reservations.' : 'Live availability — bookings subject to approval.'}
       </p>
     </div>
   )
@@ -274,6 +257,12 @@ function App() {
 
       {/* HEADER */}
 
+      {import.meta.env.MODE === 'owner-review' && <div role="note" style={{background:'#29493d',color:'white',padding:'7px 12px',textAlign:'center',fontSize:14}}>
+        Owner review — Test bookings only. Use fictional details.
+      </div>}
+      {demo && <div role="note" style={{background:'#29493d',color:'white',padding:'7px 12px',textAlign:'center',fontSize:14}}>
+        Preview Mode — No real bookings
+      </div>}
       <header className="site-header">
         <a
           className="brand"
@@ -562,21 +551,21 @@ function App() {
 
             <p>
               <span>☎</span>
-              <a href={`tel:${phoneLink}`}>
+              <a href={demo ? undefined : `tel:${phoneLink}`}>
                 {phoneDisplay}
               </a>
             </p>
 
             <p>
               <span>✉</span>
-              <a href="mailto:info@thewayhome.co.za">
+              <a href={demo ? undefined : "mailto:info@thewayhome.co.za"}>
                 info@thewayhome.co.za
               </a>
             </p>
 
             <a
               className="whatsapp"
-              href={whatsappLink}
+              href={demo ? undefined : whatsappLink}
               target="_blank"
               rel="noopener noreferrer"
             >
@@ -653,12 +642,12 @@ function App() {
     Vredenburg, South Africa
   </span>
 
-  <a
+  {!demo && <a
     className="admin-login-link"
     href={`${base}admin`}
   >
     Admin Login
-  </a>
+  </a>}
 </footer>
 
 

@@ -21,6 +21,7 @@ export async function renderPdf(data) {
     draw(data.stage==='paid'?'Paid statement':'Deposit confirmation',42,797,23,title,rgb(1,.97,.90))
     draw(reference,365,809,11,bold,rgb(1,.97,.90))
     draw('Issued '+longDate(issued)+'   /   v'+data.version,365,788,10,regular,rgb(1,.97,.90))
+    if(data.ownerReview) draw('OWNER REVIEW  /  TEST ONLY  /  NO PAYMENT DUE',42,48,10,bold,clay)
     draw('Payment record   /   Not a tax invoice',42,32,9,regular,moss)
     draw('Page '+pdf.getPageCount(),505,32,9,bold,moss)
     y=739

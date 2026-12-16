@@ -105,7 +105,8 @@ export async function processEmail(db,event,transport=capture,action=null) {
     }
   }
   const state=Object.hasOwn(details,result?.state)?result.state:'uncertain'
-  const outcome={state,detail:detail ?? details[state],finishedAt:stamp()}
+  const description=issued.ownerReview && state==='captured' ? 'Test capture only. No email sent.' : details[state]
+  const outcome={state,detail:detail ?? description,finishedAt:stamp()}
   await db.runTransaction(async tx=>{
     const row=(await tx.get(ref)).data()
     if(row.attempt!==attempt.id || row.state!=='processing')return

@@ -35,7 +35,7 @@ export default function VatSettings({settings, refresh, dirty, setDirty, locked}
   }, [settings.version])
   async function submit(event) {
     event.preventDefault()
-    const approved = enabled && window.confirm('I have verified the VAT registration and approve enabling VAT for new local quotations.')
+    const approved = enabled && window.confirm('I have verified the VAT registration and approve enabling VAT for new test quotations.')
     if (enabled && !approved) return
     save(true)
     try {

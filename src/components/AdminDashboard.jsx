@@ -11,7 +11,7 @@ import {
 } from '../utils/availabilityFirestore'
 import {signOut} from 'firebase/auth'
 import {auth} from '../firebaseAuth.js'
-import {db, localFinance} from '../firebase.js'
+import {db, financeEnabled, ownerReview} from '../firebase.js'
 import FinancialStatus from './FinancialStatus.jsx'
 import PaymentPanel from './PaymentPanel.jsx'
 import ManualReservation from './ManualReservation.jsx'
@@ -127,12 +127,12 @@ function BookingRow({booking, setBalances, expanded, onToggle, children}) {
     <article className="booking-item">
       <button
         type="button"
-        className={localFinance ? "booking-summary with-finance" : "booking-summary"}
+        className={financeEnabled ? "booking-summary with-finance" : "booking-summary"}
         onClick={onToggle}
         aria-expanded={expanded}
       >
         <span className="booking-name">
-          {booking.guestName || 'Guest'}
+          {ownerReview && 'TEST · '}{booking.guestName || 'Guest'}
         </span>
 
         <span>
@@ -153,7 +153,7 @@ function BookingRow({booking, setBalances, expanded, onToggle, children}) {
           {status.charAt(0).toUpperCase() + status.slice(1)}
         </span>
 
-        {localFinance && <FinancialStatus setBalances={setBalances} booking={booking} />}
+        {financeEnabled && <FinancialStatus setBalances={setBalances} booking={booking} />}
         <span
           aria-hidden="true"
           className={`booking-chevron ${expanded ? 'expanded' : ''}`}
@@ -589,8 +589,8 @@ const handleDeleteReservation = async (booking) => {
           Sign Out
         </button>
       </header>
-      {localFinance && <p role="status" className="admin-notice">
-        Local payment sandbox · {notice || 'Emulator data only'}
+      {financeEnabled && <p role="status" className="admin-notice">
+        {ownerReview ? 'Owner review · TEST bookings and invoices only · No emails sent' : 'Local payment sandbox'} · {notice || (ownerReview ? 'Use sample data' : 'Emulator data only')}
       </p>}
       <div className="booking-toolbar">
         {[
@@ -611,17 +611,17 @@ const handleDeleteReservation = async (booking) => {
             {label} ({count})
           </button>
         ))}
-        {localFinance && <strong className="due-count">
+        {financeEnabled && <strong className="due-count">
           Awaiting payment ({outstanding.includes(undefined) ? '…' : outstanding.filter(Boolean).length})
           {outstanding.includes(null) && ' · Some histories unknown'}
         </strong>}
       </div>
-      {localFinance && vatDirty && <p role="alert">
+      {financeEnabled && vatDirty && <p role="alert">
         Unsaved VAT changes. Save or discard them under Advanced Options → Price Management → VAT Settings before creating a manual request.
       </p>}
       <button
         type="button"
-        disabled={(vatDirty || (localFinance && !defaultBps)) && !showManualReservation}
+        disabled={(vatDirty || (financeEnabled && !defaultBps)) && !showManualReservation}
         style={styles.button}
         onClick={() => setShowManualReservation((current) => !current)}
       >
@@ -638,7 +638,7 @@ const handleDeleteReservation = async (booking) => {
         bookings={bookings}
         onSaved={() => {
           setShowManualReservation(false)
-          if (localFinance) {
+          if (financeEnabled) {
             setBookingFilter('pending')
             setNotice('Manual request saved. Open it under Pending to record payment and confirm.')
           }
@@ -926,7 +926,7 @@ const handleDeleteReservation = async (booking) => {
                 </p>
               )}
 
-<details className="price-review" open={!localFinance || !verifiedPrices[booking.id] ||
+<details className="price-review" open={!financeEnabled || !verifiedPrices[booking.id] ||
     !!verifiedPrices[booking.id].error || verifiedPrices[booking.id].priceChanged || undefined}>
   <summary>Booking price details</summary>
 
@@ -1051,7 +1051,7 @@ const handleDeleteReservation = async (booking) => {
   </p>
 )}
 </details>
-{localFinance ? (
+{financeEnabled ? (
   <PaymentPanel booking={booking} notify={handlePaymentNotice}
     priceVerified={Number.isFinite(verifiedPrices[booking.id]?.currentTotal)} />
 ) : <>
@@ -1239,7 +1239,7 @@ const handleDeleteReservation = async (booking) => {
   </p>
 </div>
 
-<details className="price-review" open={!localFinance || undefined}>
+<details className="price-review" open={!financeEnabled || undefined}>
   <summary>Booking price details</summary>
 
 <div style={{
@@ -1275,7 +1275,7 @@ const handleDeleteReservation = async (booking) => {
   )}
 </div>
 </details>
-                {localFinance ? <PaymentPanel booking={booking} notify={handlePaymentNotice} /> :
+                {financeEnabled ? <PaymentPanel booking={booking} notify={handlePaymentNotice} /> :
                 <button
                 type="button"
                 onClick={() => handleDeleteReservation(booking)}
@@ -1298,7 +1298,7 @@ const handleDeleteReservation = async (booking) => {
             </BookingRow>
           ))}
       </section>
-      {localFinance && (
+      {financeEnabled && (
         <details className="admin-archive" style={styles.card}>
           <summary>Cancelled Reservations</summary>
           {!bookings.some(b => b.status === 'cancelled') && <p>No cancelled reservations.</p>}
@@ -1312,7 +1312,7 @@ const handleDeleteReservation = async (booking) => {
         </details>
       )}
 
-      {localFinance && <Invoices style={styles.card} bookings={bookings} />}
+      {financeEnabled && <Invoices style={styles.card} bookings={bookings} />}
       <details className="admin-advanced" style={styles.card}>
         <summary>Advanced Options</summary>
         <section>
@@ -1329,7 +1329,7 @@ const handleDeleteReservation = async (booking) => {
             <PricingManagement vatDirty={vatDirty} setVatDirty={setVatDirty} />
           </div>
         </section>
-        {localFinance && <BusinessSettings onLoad={setDefaultBps} />}
+        {financeEnabled && <BusinessSettings onLoad={setDefaultBps} />}
       </details>
       <footer className="admin-figtree">
         <img src={import.meta.env.BASE_URL + 'images/figtree/figtreelogo-128w.webp'} width="48" height="48" alt="" />

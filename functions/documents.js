@@ -22,7 +22,7 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
     const counter = db.doc('invoiceCounters/'+year)
     const last = (await tx.get(counter)).data()?.last ?? 0
     requireValid(Number.isSafeInteger(last) && last >= 0 && last < Number.MAX_SAFE_INTEGER,'Invalid invoice sequence')
-    reference = business.prefix+'-'+year+'-'+String(last+1).padStart(4,'0')
+    reference = (db.databaseId === 'owner-review' ? 'TEST-' : '')+business.prefix+'-'+year+'-'+String(last+1).padStart(4,'0')
     tx.set(counter,{last:last+1})
     tx.create(db.doc('invoices/'+reference),{accountId:account.id,bookingId,...audit})
     tx.update(account,{reference,deadline:due,customer})
@@ -41,7 +41,7 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
     finalEmailEvent=earlier.docs.find(d=>d.data().stage==='paid')?.data().delivery.eventId
   }
   enqueue(tx,db,account,{...current,finalEmailEvent},operationId,delivery,paid)
-  tx.create(jobRef(db,operationId),{...audit,version,stage,reference,accountId:account.id,
+  tx.create(jobRef(db,operationId),{...audit,...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}),version,stage,reference,accountId:account.id,
     business,customer,checkIn,checkOut,guests,deadline:due,agreement:current.agreement ?? null,
     registration:current.registration || '',requiredDepositCents:current.requiredDepositCents ?? null,
     agreedTotalCents,totalPaidCents,outstandingCents,totalRefundedCents:current.totalRefundedCents ?? 0,

@@ -4,7 +4,7 @@ import {Method} from './VatSettings.jsx'
 import Bill from './Bill.jsx'
 import ManualCalendar from './ManualCalendar.jsx'
 
-import {localFinance} from '../firebase.js'
+import {financeEnabled} from '../firebase.js'
 import {finance} from '../utils/adminFinance.js'
 import {useState, useEffect, useRef} from 'react'
 import {createConfirmedReservation} from '../utils/availabilityFirestore'
@@ -172,7 +172,7 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
       unit, value, complimentary: fields.has('complimentary'),
       zeroApproved: fields.has('zeroApproved'), reason: fields.get('reason')?.trim() || ''
     }
-    if (localFinance && (!deposit || (waiver && !terms.reason))) {
+    if (financeEnabled && (!deposit || (waiver && !terms.reason))) {
       setError('Review the required deposit and any exception reason.')
       return
     }
@@ -199,7 +199,7 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
       }
 
       if (!window.confirm(
-        localFinance ? 'Save this pending request for ' + zar(agreement.grossCents) +
+        financeEnabled ? 'Save this pending request for ' + zar(agreement.grossCents) +
           (agreement.enabled ? ' including VAT of ' + zar(agreement.vatCents) : ' with VAT disabled') +
           '? Dates remain available until confirmation.' :
         `Confirm reservation for ${zar(finalPrice * 100)} and block the selected dates?`
@@ -218,7 +218,7 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
             guests,
             notes: form.notes
       }
-      if (localFinance) {
+      if (financeEnabled) {
         Object.assign(details, terms, {version:quote.snapshot.version, method:agreement.method})
         const key = JSON.stringify(details)
         if (submission.current?.key !== key) submission.current = {key, id: crypto.randomUUID()}
@@ -236,7 +236,7 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
       onSaved?.()
     } catch (err) {
       console.error('Manual reservation failed:', err)
-      setError(localFinance ? err.message : 'Could not save the reservation. Check Firebase permissions.')
+      setError(financeEnabled ? err.message : 'Could not save the reservation. Check Firebase permissions.')
     } finally {
       setSaving(false)
     }
@@ -311,7 +311,7 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
           />
         </label>
 
-        {localFinance && <ManualCalendar bookings={bookings} checkIn={form.checkIn}
+        {financeEnabled && <ManualCalendar bookings={bookings} checkIn={form.checkIn}
           checkOut={form.checkOut} select={(checkIn, checkOut) => {
             setForm(current => ({...current, checkIn, checkOut}))
             setAgreedPrice('')
@@ -390,11 +390,11 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
           )}
 
           {quote && <>
-            <Bill snapshot={agreement && {...agreement, ...deposit}} deposit={localFinance && !!deposit} />
-            {localFinance && !deposit && <p role="alert">Check the agreed price and deposit under adjustments.</p>}
-            {localFinance && !vat?.enabled && <small>VAT disabled in saved pricing</small>}
+            <Bill snapshot={agreement && {...agreement, ...deposit}} deposit={financeEnabled && !!deposit} />
+            {financeEnabled && !deposit && <p role="alert">Check the agreed price and deposit under adjustments.</p>}
+            {financeEnabled && !vat?.enabled && <small>VAT disabled in saved pricing</small>}
             <details className="manual-adjustments">
-              <summary>{localFinance ? 'Adjust price, deposit and VAT settings' : 'Adjust accommodation price'}</summary>
+              <summary>{financeEnabled ? 'Adjust price, deposit and VAT settings' : 'Adjust accommodation price'}</summary>
               <p>Calculated base price: {zar(total * 100)}</p>
               {Number(form.guests) === 1 && (
                 <p>Minimum nightly charge applies for two guests.</p>
@@ -436,7 +436,7 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
 
                   {vat?.enabled && <Method value={method ?? vat.method}
                     onChange={method => setOverride({version:pricingVersion, method})} />}
-                  {localFinance && <section>
+                  {financeEnabled && <section>
                     <h3>Required Deposit</h3>
                     <label style={labelStyle}>
                       Deposit percentage (%)
@@ -486,9 +486,9 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
           <button
             type="submit"
             style={buttonStyle}
-            disabled={saving || vatDirty || (localFinance && !deposit) || !quote || !validFinalPrice || Boolean(quoteError) || Boolean(pricingError)}
+            disabled={saving || vatDirty || (financeEnabled && !deposit) || !quote || !validFinalPrice || Boolean(quoteError) || Boolean(pricingError)}
           >
-            {saving ? 'Saving...' : localFinance ? 'Save pending request' : 'Save Reservation'}
+            {saving ? 'Saving...' : financeEnabled ? 'Save pending request' : 'Save Reservation'}
           </button>
 
           <button
