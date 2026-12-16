@@ -535,6 +535,14 @@ match /seasonalPricing/{seasonId} {
     // 7. DENY ALL OTHER ACCESS
     // =====================================================
 
+    // Phase 1A. No client access, including administrator SDK clients.
+    match /bookingAccounts/{path=**} {
+      allow read, write: if false;
+    }
+    match /financialOperations/{path=**} {
+      allow read, write: if false;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
