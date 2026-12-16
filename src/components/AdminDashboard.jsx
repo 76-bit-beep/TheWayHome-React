@@ -1,3 +1,4 @@
+import {zar} from '../utils/zar.js'
 import './AdminDashboard.css'
 import {useEffect, useMemo, useState} from 'react'
 import {collection, doc, onSnapshot, deleteDoc} from 'firebase/firestore'
@@ -8,10 +9,12 @@ import {
 } from '../utils/availabilityFirestore'
 import {signOut} from 'firebase/auth'
 import {auth} from '../firebaseAuth.js'
-import {db} from '../firebase.js'
+import {db, localFinance} from '../firebase.js'
+import FinancialStatus from './FinancialStatus.jsx'
+import PaymentPanel from './PaymentPanel.jsx'
 import ManualReservation from './ManualReservation.jsx'
 import PricingManagement from './PricingManagement.jsx'
-import {DEFAULT_PRICING, calculateBookingPrice} from '../utils/pricing.js'
+import {quotation} from '../utils/pricing.js'
 
 const styles = {
   page: {
@@ -114,7 +117,7 @@ const overlapsDate = (booking, date) => {
   return booking.checkIn <= date && date < booking.checkOut
 }
 
-function BookingRow({booking, expanded, onToggle, children}) {
+function BookingRow({booking, setBalances, expanded, onToggle, children}) {
   const price = booking.agreedTotal ?? booking.quotedTotal
   const status = booking.status
 
@@ -122,7 +125,7 @@ function BookingRow({booking, expanded, onToggle, children}) {
     <article className="booking-item">
       <button
         type="button"
-        className="booking-summary"
+        className={localFinance ? "booking-summary with-finance" : "booking-summary"}
         onClick={onToggle}
         aria-expanded={expanded}
       >
@@ -139,8 +142,8 @@ function BookingRow({booking, expanded, onToggle, children}) {
         </span>
 
         <span className="booking-price">
-          {Number.isInteger(price)
-            ? `R ${price.toLocaleString('en-ZA')}`
+          {Number.isFinite(price)
+            ? zar(price * 100)
             : 'No price'}
         </span>
 
@@ -148,6 +151,7 @@ function BookingRow({booking, expanded, onToggle, children}) {
           {status.charAt(0).toUpperCase() + status.slice(1)}
         </span>
 
+        {localFinance && <FinancialStatus setBalances={setBalances} booking={booking} />}
         <span
           aria-hidden="true"
           className={`booking-chevron ${expanded ? 'expanded' : ''}`}
@@ -198,9 +202,9 @@ function PriceAdjustment({original, agreed, basis}) {
     }}>
       <strong>
         {difference > 0
-          ? 'Negotiated discount: R '
-          : 'Additional charge: R '}
-        {Math.abs(difference).toLocaleString('en-ZA')}
+          ? 'Negotiated discount: '
+          : 'Additional charge: '}
+        {zar(Math.abs(difference) * 100)}
         {' ('}
         {percentage.toLocaleString('en-ZA', {
           maximumFractionDigits: 2
@@ -210,7 +214,7 @@ function PriceAdjustment({original, agreed, basis}) {
 
       {basis && (
         <p style={{fontSize: '12px', marginBottom: 0}}>
-          Compared with {basis}: R {original.toLocaleString('en-ZA')}
+          Compared with {basis}: {zar(original * 100)}
         </p>
       )}
     </div>
@@ -218,6 +222,9 @@ function PriceAdjustment({original, agreed, basis}) {
 }
 
 function AdminDashboard() {
+  const [balances, setBalances] = useState({})
+  const [vatDirty, setVatDirty] = useState(false)
+  const [notice, setNotice] = useState('')
   const [expandedBooking, setExpandedBooking] = useState(null)
   const [bookingFilter, setBookingFilter] = useState('all')
 
@@ -360,7 +367,7 @@ function AdminDashboard() {
       {includeMetadataChanges: true},
       snapshot => {
         setCurrentSettings(snapshot.metadata.fromCache ? null :
-          snapshot.exists() ? snapshot.data() : DEFAULT_PRICING)
+          snapshot.exists() ? snapshot.data() : null)
         setPricingError('settings', '')
       },
       () => {
@@ -388,14 +395,15 @@ function AdminDashboard() {
     if (!currentSettings || !currentSeasons) return {}
     return Object.fromEntries(pendingBookings.map(booking => {
       try {
-        const price = calculateBookingPrice(booking.checkIn, booking.checkOut,
+        const price = quotation(booking.checkIn, booking.checkOut,
           booking.guests, currentSettings, currentSeasons)
-        const originalQuote = Number.isInteger(booking.quotedTotal) &&
+        const gross = price.snapshot.grossCents / 100
+        const originalQuote = Number.isFinite(booking.quotedTotal) &&
           booking.quotedTotal > 0 && booking.currency === 'ZAR'
           ? booking.quotedTotal : null
-        return [booking.id, {...price, currentTotal: price.total, originalQuote,
-          priceChanged: originalQuote !== price.total,
-          difference: originalQuote === null ? null : price.total - originalQuote}]
+        return [booking.id, {...price, currentTotal: gross, originalQuote,
+          priceChanged: originalQuote !== gross,
+          difference: originalQuote === null ? null : gross - originalQuote}]
       } catch (err) {
         return [booking.id, {error: err.message}]
       }
@@ -481,13 +489,13 @@ const handleDeleteReservation = async (booking) => {
         const originalPrice =
           verification.originalQuote === null
             ? 'Unavailable'
-            : `R ${verification.originalQuote.toLocaleString('en-ZA')}`
+            : zar(verification.originalQuote * 100)
 
         const currentPrice =
-          `R ${verification.currentTotal.toLocaleString('en-ZA')}`
+          zar(verification.currentTotal * 100)
 
         const finalPrice =
-          `R ${agreedTotal.toLocaleString('en-ZA')}`
+          zar(agreedTotal * 100)
 
         const warning = verification.priceChanged
           ? '\nWARNING: The original booking price differs from current pricing or is unavailable. This may be due to a rate change or invalid booking price data. Review carefully before confirming.\n'
@@ -543,22 +551,23 @@ const handleDeleteReservation = async (booking) => {
     }
   }
 
+  function handlePaymentNotice(message, bookingId) {
+    setNotice(message)
+    if (bookingId) {
+      setBookingFilter('confirmed')
+      setExpandedBooking('confirmed-' + bookingId)
+    }
+  }
+
+  const outstanding = [...pendingBookings, ...activeBookings].map(booking => {
+    const source = booking.status === 'pending' ? 'bookingRequests' : 'bookings'
+    const balance = balances[source + booking.id]
+    return balance && balance.revision === booking.financeRevision ? balance.due : undefined
+  })
+
   return (
     <main style={styles.page}>
       <header style={styles.header}>
-        <section style={styles.card}>
-  <button
-    type="button"
-    style={styles.button}
-    onClick={() => setShowManualReservation((current) => !current)}
-  >
-    {showManualReservation
-      ? 'Close Manual Reservation'
-      : '+ Add Manual Reservation'}
-  </button>
-
-  
-</section>
         <div>
           <h1 style={{marginBottom: '5px'}}>
             The Way Home
@@ -577,12 +586,60 @@ const handleDeleteReservation = async (booking) => {
           Sign Out
         </button>
       </header>
+      {localFinance && <p role="status" className="admin-notice">
+        Local payment sandbox · {notice || 'Emulator data only'}
+      </p>}
+      <div className="booking-toolbar">
+        {[
+          ['all', 'All', pendingBookings.length + activeBookings.length],
+          ['pending', 'Pending', pendingBookings.length],
+          ['confirmed', 'Confirmed', activeBookings.length]
+        ].map(([value, label, count]) => (
+          <button
+            key={value}
+            type="button"
+            className={`booking-filter ${bookingFilter === value ? 'active' : ''}`}
+            aria-pressed={bookingFilter === value}
+            onClick={() => {
+              setBookingFilter(value)
+              setExpandedBooking(null)
+            }}
+          >
+            {label} ({count})
+          </button>
+        ))}
+        {localFinance && <strong className="due-count">
+          Awaiting payment ({outstanding.includes(undefined) ? '…' : outstanding.filter(Boolean).length})
+          {outstanding.includes(null) && ' · Some histories unknown'}
+        </strong>}
+      </div>
+      {localFinance && vatDirty && <p role="alert">
+        Unsaved VAT changes. Save or discard them under Advanced Options → Price Management → VAT Settings before creating a manual request.
+      </p>}
+      <button
+        type="button"
+        disabled={vatDirty && !showManualReservation}
+        style={styles.button}
+        onClick={() => setShowManualReservation((current) => !current)}
+      >
+        {showManualReservation
+          ? 'Close Manual Reservation'
+          : '+ Add Manual Reservation'}
+      </button>
+
 
       {showManualReservation && (
     <div style={{marginTop: '20px'}}>
       <ManualReservation
+        vatDirty={vatDirty} pricingVersion={currentSettings?.version}
         bookings={bookings}
-        onSaved={() => setShowManualReservation(false)}
+        onSaved={() => {
+          setShowManualReservation(false)
+          if (localFinance) {
+            setBookingFilter('pending')
+            setNotice('Manual request saved. Open it under Pending to record payment and confirm.')
+          }
+        }}
         onCancel={() => setShowManualReservation(false)}
       />
     </div>
@@ -594,7 +651,7 @@ const handleDeleteReservation = async (booking) => {
         </p>
       )}
 
-      <section style={styles.card}>
+      <section style={{...styles.card, marginTop: 16, padding: '0 16px'}}>
         <button
           type="button"
           aria-expanded={showCalendar}
@@ -626,6 +683,7 @@ const handleDeleteReservation = async (booking) => {
           hidden={!showCalendar}
           style={{paddingTop: '12px'}}
         >
+        <p>Amber requests leave dates available. Red reservations block occupied nights.</p>
         <div style={{
           display: 'flex',
           justifyContent: 'space-between',
@@ -790,30 +848,7 @@ const handleDeleteReservation = async (booking) => {
       </div>
       </section>
 
-      <section style={styles.card}>
-  <h2>Booking Management</h2>
 
-  <div className="booking-toolbar">
-    {[
-      ['all', 'All', pendingBookings.length + activeBookings.length],
-      ['pending', 'Pending', pendingBookings.length],
-      ['confirmed', 'Confirmed', activeBookings.length]
-    ].map(([value, label, count]) => (
-      <button
-        key={value}
-        type="button"
-        className={`booking-filter ${bookingFilter === value ? 'active' : ''}`}
-        aria-pressed={bookingFilter === value}
-        onClick={() => {
-          setBookingFilter(value)
-          setExpandedBooking(null)
-        }}
-      >
-        {label} ({count})
-      </button>
-    ))}
-  </div>
-</section>
 
 <section style={{
   ...styles.card,
@@ -842,7 +877,7 @@ const handleDeleteReservation = async (booking) => {
 
         {pendingBookings.map((booking) => {
           return (
-            <BookingRow
+            <BookingRow setBalances={setBalances}
   key={`pending-${booking.id}`}
   booking={booking}
   expanded={expandedBooking === `pending-${booking.id}`}
@@ -888,7 +923,9 @@ const handleDeleteReservation = async (booking) => {
                 </p>
               )}
 
-{/* BOOKING PRICE DETAILS */}
+<details className="price-review" open={!localFinance || !verifiedPrices[booking.id] ||
+    !!verifiedPrices[booking.id].error || verifiedPrices[booking.id].priceChanged || undefined}>
+  <summary>Booking price details</summary>
 
 <div style={{
   background: '#eef7fd',
@@ -897,11 +934,9 @@ const handleDeleteReservation = async (booking) => {
   padding: '15px',
   marginTop: '15px'
 }}>
-  <h4 style={{marginTop: 0}}>
-    Booking Price Details
-  </h4>
 
-  {Number.isInteger(booking.quotedTotal) &&
+
+  {Number.isFinite(booking.quotedTotal) &&
    booking.quotedTotal > 0 ? (
     <>
       <p>
@@ -934,7 +969,7 @@ const handleDeleteReservation = async (booking) => {
 
               <strong>
                 {Number.isFinite(night?.total)
-                  ? `R ${night.total.toLocaleString('en-ZA')}`
+                  ? zar(night.grossCents ?? night.total * 100)
                   : 'Invalid amount'}
               </strong>
             </div>
@@ -943,12 +978,11 @@ const handleDeleteReservation = async (booking) => {
       )}
 
       <h3 style={{color: '#176534'}}>
-        Quoted total: R{' '}
-        {booking.quotedTotal.toLocaleString('en-ZA')}
+        Quoted total: {zar(booking.quotedTotal * 100)}
       </h3>
 
       <p style={{fontSize: '12px', color: '#785400'}}>
-        Original customer quote at the time of submission.
+        {booking.source === 'manual' ? 'Original manual quote.' : 'Original customer quote at the time of submission.'}
       </p>
     </>
   ) : (
@@ -975,7 +1009,7 @@ const handleDeleteReservation = async (booking) => {
 
     <p>
       <strong>Current total:</strong>{' '}
-      R {verifiedPrices[booking.id].currentTotal.toLocaleString('en-ZA')}
+      {zar(verifiedPrices[booking.id].currentTotal * 100)}
     </p>
 
     
@@ -990,8 +1024,7 @@ const handleDeleteReservation = async (booking) => {
         <strong>Warning: Booking price discrepancy.</strong>
 
         <p>
-          Price difference: R{' '}
-          {verifiedPrices[booking.id].difference.toLocaleString('en-ZA')}
+          Price difference: {zar(verifiedPrices[booking.id].difference * 100)}
         </p>
 
         <p>
@@ -1014,7 +1047,11 @@ const handleDeleteReservation = async (booking) => {
     {' '}Approval requires successful pricing verification.
   </p>
 )}
-{/* OWNER AGREED PRICE */}
+</details>
+{localFinance ? (
+  <PaymentPanel booking={booking} notify={handlePaymentNotice}
+    priceVerified={Number.isFinite(verifiedPrices[booking.id]?.currentTotal)} />
+) : <>
 
 <div style={{
   background: '#ffffff',
@@ -1066,7 +1103,7 @@ const handleDeleteReservation = async (booking) => {
 
   <PriceAdjustment
     original={
-      Number.isInteger(booking.quotedTotal) &&
+      Number.isFinite(booking.quotedTotal) &&
       booking.quotedTotal > 0 &&
       booking.currency === 'ZAR'
         ? booking.quotedTotal
@@ -1078,7 +1115,7 @@ const handleDeleteReservation = async (booking) => {
       ''
     }
     basis={
-      Number.isInteger(booking.quotedTotal) &&
+      Number.isFinite(booking.quotedTotal) &&
       booking.quotedTotal > 0 &&
       booking.currency === 'ZAR'
         ? 'original customer quote'
@@ -1128,6 +1165,7 @@ const handleDeleteReservation = async (booking) => {
                   Decline
                 </button>
               </div>
+              </>}
             </BookingRow>
           )
         })}
@@ -1153,7 +1191,7 @@ const handleDeleteReservation = async (booking) => {
             (a.checkIn || '').localeCompare(b.checkIn || '')
           ))
           .map((booking) => (
-            <BookingRow
+            <BookingRow setBalances={setBalances}
   key={`confirmed-${booking.id}`}
   booking={booking}
   expanded={expandedBooking === `confirmed-${booking.id}`}
@@ -1198,7 +1236,8 @@ const handleDeleteReservation = async (booking) => {
   </p>
 </div>
 
-{/* CONFIRMED RESERVATION PRICE */}
+<details className="price-review" open={!localFinance || undefined}>
+  <summary>Booking price details</summary>
 
 <div style={{
   background: '#eef7fd',
@@ -1207,10 +1246,10 @@ const handleDeleteReservation = async (booking) => {
   marginTop: '10px',
   marginBottom: '10px'
 }}>
-  {Number.isInteger(booking.originalQuotedTotal) && (
+  {Number.isFinite(booking.originalQuotedTotal) && (
     <p>
       <strong>Original quoted price:</strong>{' '}
-      R {booking.originalQuotedTotal.toLocaleString('en-ZA')}
+      {zar(booking.originalQuotedTotal * 100)}
     </p>
   )}
 
@@ -1219,13 +1258,12 @@ const handleDeleteReservation = async (booking) => {
     agreed={booking.agreedTotal}
   />
 
-  {Number.isInteger(booking.agreedTotal) ? (
+  {Number.isFinite(booking.agreedTotal) ? (
     <h3 style={{
       color: '#176534',
       margin: '8px 0'
     }}>
-      Agreed price: R{' '}
-      {booking.agreedTotal.toLocaleString('en-ZA')}
+      Agreed price: {zar(booking.agreedTotal * 100)}
     </h3>
   ) : (
     <p style={{color: '#617386'}}>
@@ -1233,6 +1271,8 @@ const handleDeleteReservation = async (booking) => {
     </p>
   )}
 </div>
+</details>
+                {localFinance ? <PaymentPanel booking={booking} notify={handlePaymentNotice} /> :
                 <button
                 type="button"
                 onClick={() => handleDeleteReservation(booking)}
@@ -1250,109 +1290,49 @@ const handleDeleteReservation = async (booking) => {
                 {deletingId === booking.id
                     ? 'Cancelling...'
                     : 'Cancel Booking'}
-                </button>
+                </button>}
 
             </BookingRow>
           ))}
       </section>
+      {localFinance && (
+        <details className="admin-archive" style={styles.card}>
+          <summary>Cancelled Reservations</summary>
+          {!bookings.some(b => b.status === 'cancelled') && <p>No cancelled reservations.</p>}
+          {bookings.filter(b => b.status === 'cancelled').map(booking =>
+            <BookingRow key={booking.id} booking={booking}
+              expanded={expandedBooking === 'cancelled-' + booking.id}
+              onToggle={() => toggleBooking('cancelled-' + booking.id)}>
+              <PaymentPanel booking={booking} notify={handlePaymentNotice} />
+            </BookingRow>
+          )}
+        </details>
+      )}
 
-      <p style={{
-        fontSize: '12px',
-        color: '#617386',
-        textAlign: 'center'
-      }}>
-        Pending requests appear in amber and do not block dates. Confirmed reservations appear in red and block occupied nights. Red takes priority when both overlap.
-      </p>
-      <section style={styles.card}>
-        <button
-          type="button"
-          aria-expanded={showPricing}
-          aria-controls="admin-pricing-management"
-          onClick={() => setShowPricing(current => !current)}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            width: '100%',
-            padding: '12px 4px',
-            border: 'none',
-            background: 'transparent',
-            color: '#082f6d',
-            fontSize: '18px',
-            fontWeight: 'bold',
-            cursor: 'pointer',
-            textAlign: 'left'
-          }}
-        >
-          <span>Pricing Management</span>
-          <span aria-hidden="true">
-            {showPricing ? '\u25B2' : '\u25BC'}
-          </span>
-        </button>
+      <details className="admin-advanced" style={styles.card}>
+        <summary>Advanced Options</summary>
+        <section>
+          <button type="button" className="price-trigger"
+            aria-expanded={showPricing} aria-controls="admin-pricing-management"
+            onClick={() => setShowPricing(current => !current)}>
+            Price Management
+          </button>
 
-        <div
-          id="admin-pricing-management"
-          hidden={!showPricing}
-          style={{paddingTop: '12px'}}
-        >
-          <PricingManagement />
-        </div>
-      </section>
-
-      <section style={{...styles.card, textAlign:'center', borderColor:'#c6cdb4', color:'#455438'}}>
-        <img width="1800" height="600" decoding="async"
-          src={`${import.meta.env.BASE_URL}images/figtree/figtree-banner.webp`}
-          alt="Figtree Craft Stall — handcrafted items, gifts and local treats"
-          loading="lazy"
-          style={{display:'block', width:'100%', maxWidth:'1000px', height:'auto', margin:'0 auto', borderRadius:'8px'}}
-        />
-        <h3 style={{marginBottom:'8px'}}>
-          Figtree Craft Stall
-        </h3>
-
-        <p>Website &amp; Shop Management</p>
-
-        <div style={{
-          display:'flex',
-          justifyContent:'center',
-          flexWrap:'wrap',
-          gap:'12px',
-          marginTop:'16px'
-        }}>
-          <a
-            href="https://figtree-88f0e.web.app/"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              padding:'12px 22px',
-              border:'1px solid #608d19',
-              borderRadius:'8px',
-              color:'#455438',
-              textDecoration:'none',
-              fontWeight:'bold'
-            }}
+          <div
+            id="admin-pricing-management"
+            hidden={!showPricing}
           >
-            View Website
-          </a>
+            <PricingManagement vatDirty={vatDirty} setVatDirty={setVatDirty} />
+          </div>
+        </section>
 
-          <a
-            href="https://figtree-88f0e.web.app/admin"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{
-              padding:'12px 22px',
-              background:'#608d19',
-              borderRadius:'8px',
-              color:'#fff',
-              textDecoration:'none',
-              fontWeight:'bold'
-            }}
-          >
-            Manage Figtree
-          </a>
-        </div>
-      </section>
-
+      </details>
+      <footer className="admin-figtree">
+        <img src={import.meta.env.BASE_URL + 'images/figtree/figtreelogo-128w.webp'} width="48" height="48" alt="" />
+        <strong>Figtree Craft Stall</strong>
+        <a href="https://figtree-88f0e.web.app/" target="_blank" rel="noopener noreferrer">View Website</a>
+        <a href="https://figtree-88f0e.web.app/admin" target="_blank" rel="noopener noreferrer">Admin Login</a>
+      </footer>
     </main>
   )
 }

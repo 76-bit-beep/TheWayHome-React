@@ -273,29 +273,6 @@
   white-space: nowrap;
 }
 
-/* Total price */
-
-.booking-total {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  border-top: 1px solid #c8e5f7;
-  margin-top: 13px;
-  padding-top: 14px;
-}
-
-.booking-total span {
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.booking-total strong {
-  font-size: 27px;
-  color: #00539b;
-  white-space: nowrap;
-}
-
 /* =========================================
    REQUEST BOOKING BUTTON
    ========================================= */
@@ -387,9 +364,7 @@
     font-size: 13px;
   }
 
-  .booking-total strong {
-    font-size: 23px;
-  }
+
 
   .booking-guests {
     flex-wrap: wrap;

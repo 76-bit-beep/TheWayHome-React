@@ -285,9 +285,11 @@ function validApprovedBooking(bookingId) {
       // Existing bookings cannot be modified.
       allow update: if false;
 
-      // Administrator can delete bookings.
-      // Full orphan-prevention remains pending.
-      allow delete: if isAdmin();
+      // Legacy clients must release at least the check-in night atomically.
+      // The isolated finance rules disallow all client cancellations.
+      allow delete: if isAdmin()
+        && !('accountId' in resource.data)
+        && !existsAfter(/databases/$(database)/documents/publicAvailability/$(resource.data.checkIn));
     }
 
     // =====================================================

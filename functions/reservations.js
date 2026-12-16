@@ -1,0 +1,107 @@
+import {remainingDeposit} from './deposit.js'
+import {requireValid} from './ledger.js'
+
+// Same UTC, check-out exclusive convention as the customer calendar.
+
+export const getBookedNights = (checkIn, checkOut) => {
+  const datePattern = /^\d{4}-\d{2}-\d{2}$/
+
+  if (
+    typeof checkIn !== 'string' ||
+    typeof checkOut !== 'string' ||
+    !datePattern.test(checkIn) ||
+    !datePattern.test(checkOut)
+  ) {
+    requireValid(false, 'Invalid booking date format')
+  }
+
+  const current = new Date(`${checkIn}T00:00:00Z`)
+  const end = new Date(`${checkOut}T00:00:00Z`)
+
+  if (
+    !Number.isFinite(current.getTime()) ||
+    !Number.isFinite(end.getTime()) ||
+    current.toISOString().slice(0,10) !== checkIn ||
+    end.toISOString().slice(0,10) !== checkOut ||
+    current >= end
+  ) {
+    requireValid(false, 'Invalid booking dates')
+  }
+
+  const stayNights = Math.round(
+    (end.getTime() - current.getTime()) / 86400000
+  )
+
+  if (stayNights > 30) {
+    requireValid(false, 'Maximum booking duration is 30 nights')
+  }
+
+  const nights = []
+
+  while (current < end) {
+    nights.push(current.toISOString().slice(0,10))
+    current.setUTCDate(current.getUTCDate() + 1)
+  }
+
+  return nights
+}
+
+export function manualRequest(command, createdAt) {
+  const {guestName, email, phone, notes, guests, checkIn, checkOut, originalQuotedTotal, agreedTotal} = command
+  const nights = getBookedNights(checkIn, checkOut).length
+  return {guestName: guestName.trim(), email: email.trim(), phone: phone.trim(), notes, guests,
+    checkIn, checkOut, quotedTotal: originalQuotedTotal, agreedTotal, currency: 'ZAR', nights,
+    source: 'manual', status: 'pending', createdAt}
+}
+
+function check(condition, message) {
+  requireValid(condition, message, 'failed-precondition')
+}
+
+async function availability(tx, db, stay) {
+  const refs = getBookedNights(stay.checkIn, stay.checkOut).map(id => db.collection('publicAvailability').doc(id))
+  return tx.getAll(...refs)
+}
+
+export async function confirm(tx, db, snapshot, account, current, command, audit) {
+  const request = snapshot.data()
+  check(request.status === 'pending' && !current.bookingId, 'Already processed')
+  check(current.agreedTotalCents === 0 ? command.complimentary === true
+    : !command.complimentary && (current.totalPaidCents === current.agreedTotalCents ||
+      remainingDeposit(current) === 0), 'Required deposit has not been met')
+  const nights = await availability(tx, db, request)
+  check(nights.every(night => !night.exists), command.confirmBooking
+    ? 'Dates no longer available. No payment recorded. Use Advanced Payment Options → Custom payment to record money already received separately for resolution.'
+    : 'Dates no longer available. Payment remains recorded.')
+  const booking = db.collection('bookings').doc()
+  const {guestName, email, phone, guests, checkIn, checkOut, notes} = request
+  tx.create(booking, {guestName, email, phone, guests, checkIn, checkOut, notes,
+    status: 'confirmed', source: request.source === 'manual' ? 'manual' : 'request',
+    requestId: snapshot.id, accountId: account.id, originalQuotedTotal: request.quotedTotal ?? null,
+    agreedTotal: current.agreedTotalCents / 100, currency: 'ZAR',
+    createdAt: audit.recordedAt, confirmedBy: audit.actorUid, complimentary: command.complimentary === true})
+  for (const night of nights) tx.create(night.ref, {bookingId: booking.id, status: 'confirmed'})
+  tx.update(snapshot.ref, {status: 'accepted', bookingId: booking.id, accountId: account.id})
+  tx.update(account, {bookingId: booking.id, updatedAt: audit.recordedAt})
+  return {bookingId: booking.id}
+}
+
+export async function cancel(tx, db, snapshot, account, current, audit) {
+  const booking = snapshot.data()
+  check(booking.status === 'confirmed', 'Reservation is no longer active')
+  const nights = await availability(tx, db, booking)
+  check(nights.every(n => (!n.exists && !current) ||
+    (n.data()?.bookingId === snapshot.id && n.data()?.status === 'confirmed')),
+  'Calendar ownership mismatch. Nothing was released.')
+  const changes = {status: 'cancelled', cancelledBy: audit.actorUid, cancelledAt: audit.recordedAt}
+  if (booking.requestId) {
+    const request = await tx.get(db.collection('bookingRequests').doc(booking.requestId))
+    check(request.data()?.bookingId === snapshot.id && request.data().status === 'accepted',
+      'Original request mismatch')
+    tx.update(request.ref, changes)
+  }
+  for (const night of nights) if (night.exists) tx.delete(night.ref)
+  tx.update(snapshot.ref, changes)
+  if (current) tx.update(account, {cancelledAt: audit.recordedAt})
+  return {cancelled: true}
+}

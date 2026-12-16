@@ -10,19 +10,14 @@ import {
   updateDoc
 } from 'firebase/firestore'
 
-import { db } from '../firebase.js'
+import {db, localFinance} from '../firebase.js'
 
-// DEFAULT PRICING
+import {DEFAULT_PRICING, validateRates} from '../../functions/pricing.js'
+export {DEFAULT_PRICING, calculateBookingPrice, quotation} from '../../functions/pricing.js'
+import {finance} from './adminFinance.js'
 
-export const DEFAULT_PRICING = {
-  nightlyRate: 400,
-  minimumStay: 1,
-  currency: 'ZAR'
-}
 
-// LOAD PRICING SETTINGS
-
-export async function loadPricing(database = db) {
+export async function loadPricing(database = db, setup = false) {
   const [settingsSnapshot, seasonsSnapshot] =
     await Promise.all([
       getDocFromServer(
@@ -35,19 +30,22 @@ export async function loadPricing(database = db) {
 
   const settings = settingsSnapshot.exists()
     ? settingsSnapshot.data()
-    : { ...DEFAULT_PRICING }
+    : setup ? {...DEFAULT_PRICING} : null
 
   const seasons = seasonsSnapshot.docs.map(item => ({
     ...item.data(),
     id: item.id
   }))
 
+  validateRates(settings, seasons)
+  if (!localFinance && settings.vat?.enabled) throw Error('VAT processing is restricted to local testing.')
   return { settings, seasons }
 }
 
 // SAVE DEFAULT PRICING
 
 export async function saveDefaultPricing(settings) {
+  if (localFinance) return finance({type:'standard', version: settings.version ?? null, rate:Number(settings.nightlyRate)})
   await setDoc(
     doc(db, 'pricingSettings', 'default'),
     {
@@ -60,7 +58,7 @@ export async function saveDefaultPricing(settings) {
 
 // ADD OR UPDATE SEASONAL PRICING
 
-export async function saveSeasonalPricing(season) {
+export async function saveSeasonalPricing(season, version = null) {
   const data = {
     name: season.name.trim(),
     startDate: season.startDate,
@@ -69,6 +67,7 @@ export async function saveSeasonalPricing(season) {
     minimumStay: 1
   }
 
+  if (localFinance) return finance({type:'period', version, id:season.id || null, period:data})
   if (season.id) {
     await updateDoc(
       doc(db, 'seasonalPricing', season.id),
@@ -84,132 +83,9 @@ export async function saveSeasonalPricing(season) {
 
 // DELETE SEASONAL PRICING
 
-export async function deleteSeasonalPricing(id) {
+export async function deleteSeasonalPricing(id, version = null) {
+  if (localFinance) return finance({type:'removePeriod', version, id})
   await deleteDoc(
     doc(db, 'seasonalPricing', id)
   )
-}
-
-// VALIDATE AND PARSE DATE
-
-function parseDate(value) {
-  if (
-    typeof value !== 'string' ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(value)
-  ) {
-    throw new Error('Invalid booking date.')
-  }
-
-  const date = new Date(`${value}T00:00:00Z`)
-
-  if (
-    Number.isNaN(date.getTime()) ||
-    date.toISOString().slice(0, 10) !== value
-  ) {
-    throw new Error('Invalid booking date.')
-  }
-
-  return date
-}
-
-// CALCULATE BOOKING PRICE
-
-export function calculateBookingPrice(
-  checkIn,
-  checkOut,
-  guests,
-  settings = DEFAULT_PRICING,
-  seasons = []
-) {
-  const start = parseDate(checkIn)
-  const end = parseDate(checkOut)
-  const guestCount = Number(guests)
-
-  const nights = (end - start) / 86400000
-
-  if (nights < 1 || nights > 30) {
-    throw new Error('Bookings must be 1 to 30 nights.')
-  }
-
-  if (
-    !Number.isInteger(guestCount) ||
-    guestCount < 1 ||
-    guestCount > 5
-  ) {
-    throw new Error('Bookings must have 1 to 5 guests.')
-  }
-
-  const breakdown = []
-  let total = 0
-  const minimumStay = 1
-
-  const current = new Date(start)
-
-  while (current < end) {
-    const date = current.toISOString().slice(0, 10)
-
-    const matchingSeasons = seasons.filter(
-      season =>
-        date >= season.startDate &&
-        date <= season.endDate
-    )
-
-    // Shorter periods take priority over longer periods.
-    // This allows individual dates to override seasons.
-
-    matchingSeasons.sort((a, b) => {
-      const durationA =
-        parseDate(a.endDate) - parseDate(a.startDate)
-
-      const durationB =
-        parseDate(b.endDate) - parseDate(b.startDate)
-
-      return durationA - durationB
-    })
-
-    if (
-      matchingSeasons.length > 1 &&
-      (
-        parseDate(matchingSeasons[0].endDate) -
-        parseDate(matchingSeasons[0].startDate)
-      ) === (
-        parseDate(matchingSeasons[1].endDate) -
-        parseDate(matchingSeasons[1].startDate)
-      )
-    ) {
-      throw new Error(`Conflicting pricing for ${date}.`)
-    }
-
-    const activePricing =
-      matchingSeasons[0] || settings
-
-    const nightlyRate = activePricing.nightlyRate
-    const chargeableGuests = Math.max(2, guestCount)
-    const nightlyTotal = nightlyRate * chargeableGuests
-
-    
-
-    total += nightlyTotal
-
-    breakdown.push({
-      date,
-      nightlyRate,
-      guests: guestCount,
-      chargeableGuests: chargeableGuests,
-      total: nightlyTotal,
-      season: activePricing.name || 'Standard rate'
-    })
-
-    current.setUTCDate(current.getUTCDate() + 1)
-  }
-
-  return {
-    nights,
-    guests: guestCount,
-    total,
-    currency: 'ZAR',
-    minimumStay,
-    meetsMinimumStay: nights >= minimumStay,
-    breakdown
-  }
 }

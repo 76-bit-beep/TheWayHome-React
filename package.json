@@ -4,7 +4,11 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "finance:emulators": "firebase emulators:start --config firebase.test.json --project demo-thewayhome --only auth,functions,firestore",
+    "prefinance:dev": "node tests/local-admin.mjs",
+    "finance:dev": "vite --mode finance",
     "test": "firebase emulators:exec --config firebase.test.json --project demo-thewayhome --only firestore,functions \"npm run test:local\"",
+    "test:browser": "firebase emulators:exec --config firebase.test.json --project demo-thewayhome --only auth,functions,firestore \"node tests/finance.browser.mjs\"",
     "test:local": "node tests/run-local.mjs",
     "dev": "vite",
     "build": "vite build",
@@ -27,6 +31,7 @@
     "eslint-plugin-react-refresh": "^0.5.7",
     "firebase-admin": "^14.5.1",
     "globals": "^17.13.0",
+    "playwright-core": "1.66.0",
     "vite": "^8.3.6"
   }
 }

@@ -162,3 +162,25 @@
     font-size: 12px;
   }
 }
+
+.admin-notice { color: #46617a; font-size: 13px; }
+.due-count { color: #864309; background: #fef3c7; padding: 8px 12px; border-radius: 7px; font-size: 14px; }
+.admin-advanced > summary, .admin-archive > summary, .price-review > summary {
+  font-weight: bold;
+  cursor: pointer;
+}
+.admin-advanced[open] > summary, .admin-archive[open] > summary { margin-bottom: 14px; }
+.price-review { margin-top: 12px; font-size: 14px; }
+.admin-figtree {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  padding: 10px;
+  background: #f4f8f5;
+  color: #455438;
+  border-radius: 12px;
+  font-size: 14px;
+}
+.admin-figtree a { color: #082f6d; padding: 8px 0; }

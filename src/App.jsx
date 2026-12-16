@@ -1,9 +1,25 @@
+import {terms, validateRates} from '../functions/pricing.js'
+import {decimal} from './utils/depositInput.js'
 import { useState, useEffect, lazy, Suspense } from 'react'
-import { collection, onSnapshot } from 'firebase/firestore'
-import { db } from './firebase.js'
+import { collection, doc, onSnapshot } from 'firebase/firestore'
+import { db, localFinance } from './firebase.js'
 import './App.css'
 
 const BookingModal = lazy(() => import('./components/BookingModal.jsx'))
+
+function StandardRate() {
+  const [rate, setRate] = useState(null)
+  useEffect(() => onSnapshot(doc(db, 'pricingSettings', 'default'), {includeMetadataChanges:true}, snapshot => {
+    if (snapshot.metadata.fromCache) return setRate(null)
+    try {
+      const settings = snapshot.data()
+      validateRates(settings, [])
+      if (!localFinance && settings.vat?.enabled) return setRate(null)
+      setRate(terms(settings.nightlyRate, settings.vat).grossCents)
+    } catch { setRate(null) }
+  }, () => setRate(null)), [])
+  return rate ? <p>Standard rate R{decimal(rate)} per person per night. Two-person minimum charge. Seasonal rates may apply.</p> : null
+}
 
 // GitHub Pages compatible image paths
 const base = import.meta.env.BASE_URL
@@ -494,6 +510,7 @@ function App() {
 -- 
             <div className="booking-column">
               <CalendarPreview />
+              <StandardRate />
 
               <button
                 type="button"

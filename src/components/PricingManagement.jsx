@@ -1,3 +1,8 @@
+import {AdminAccordion, Option} from './AdminAccordion.jsx'
+import {defaultVat} from '../../functions/pricing.js'
+import {zar} from '../utils/zar.js'
+import VatSettings from './VatSettings.jsx'
+import {localFinance} from '../firebase.js'
 
 import { useEffect, useState } from 'react'
 
@@ -19,11 +24,12 @@ const EMPTY_SEASON = {
   minimumStay: 1
 }
 
-export default function PricingManagement() {
+export default function PricingManagement({vatDirty, setVatDirty}) {
   const [settings, setSettings] = useState({
     ...DEFAULT_PRICING
   })
 
+  const [savedRate, setSavedRate] = useState(null)
   const [seasons, setSeasons] = useState([])
   const [season, setSeason] = useState({
     ...EMPTY_SEASON
@@ -37,10 +43,9 @@ export default function PricingManagement() {
 
   // LOAD PRICING
 
-  async function refreshPricing() {
-    const result = await loadPricing()
-
+  function applyPricing(result) {
     setSettings(result.settings)
+    setSavedRate(result.settings.nightlyRate)
 
     setSeasons(
       result.seasons.sort((a, b) =>
@@ -49,8 +54,12 @@ export default function PricingManagement() {
     )
   }
 
+  function refreshPricing() {
+    return loadPricing(undefined, true).then(applyPricing)
+  }
+
   useEffect(() => {
-    refreshPricing()
+    loadPricing(undefined, true).then(applyPricing)
       .catch(err => {
         console.error(err)
         setError('Unable to load pricing settings.')
@@ -119,7 +128,7 @@ export default function PricingManagement() {
     setSaving(true)
 
     try {
-      await saveSeasonalPricing(season)
+      await saveSeasonalPricing(season, settings.version)
       await refreshPricing()
 
       setSeason({ ...EMPTY_SEASON })
@@ -156,7 +165,7 @@ export default function PricingManagement() {
     setError('')
 
     try {
-      await deleteSeasonalPricing(item.id)
+      await deleteSeasonalPricing(item.id, settings.version)
       await refreshPricing()
 
       setSeason({ ...EMPTY_SEASON })
@@ -174,20 +183,15 @@ export default function PricingManagement() {
     return <p>Loading pricing settings...</p>
   }
 
+  const vat = settings.vat ?? defaultVat
+  const vatSummary = [vat.enabled ? 'Enabled' : 'Disabled', vat.bps / 100 + '%',
+    'VAT ' + vat.method].join(' · ')
+  const rateSummary = savedRate == null ? 'Rate unavailable' : localFinance && !settings.version
+    ? 'Save a standard rate to start' : zar(savedRate * 100) + ' per person per night'
+
   return (
     <section className="pricing-management">
-
-      <h2>Pricing Management</h2>
-
-      <p>
-        Manage standard and seasonal accommodation rates. Single-night reservations are available throughout the year.
-        Rates are entered per person, per night.
-        Automatic booking prices have a minimum charge equivalent
-        to two guests per night, including seasonal rates.
-        Owners may override the final agreed reservation price.
-      </p>
-
-      {message && (
+      {message && !vatDirty && (
         <div className="pricing-success" role="status">
           {message}
         </div>
@@ -199,257 +203,250 @@ export default function PricingManagement() {
         </div>
       )}
 
-      {/* DEFAULT PRICING */}
+      {vatDirty && <p role="alert">VAT preview only. Save Settings to apply your changes.</p>}
+      <AdminAccordion>
+        <Option title="Standard Pricing" summary={rateSummary}>
+          <fieldset disabled={vatDirty}>
+            <p>One-night stays are allowed. Standard and seasonal rates have a minimum charge of two guests per night.</p>
+            <form onSubmit={handleSaveDefault}>
 
-      <div className="pricing-card">
+              <div className="pricing-fields">
 
-        <h3>Standard Pricing</h3>
+                <label>
+                  Nightly rate (R)
 
-        <form onSubmit={handleSaveDefault}>
+                  <input
+                    type="number"
+                    min="1"
+                    max="100000"
+                    step="1"
+                    required
+                    value={settings.nightlyRate}
+                    onChange={event =>
+                      setSettings({
+                        ...settings,
+                        nightlyRate: event.target.value
+                      })
+                    }
+                  />
+                </label>
 
-          <div className="pricing-fields">
-
-            <label>
-              Nightly rate (R)
-
-              <input
-                type="number"
-                min="1"
-                max="100000"
-                step="1"
-                required
-                value={settings.nightlyRate}
-                onChange={event =>
-                  setSettings({
-                    ...settings,
-                    nightlyRate: event.target.value
-                  })
-                }
-              />
-            </label>
-
-            
-
-          </div>
-
-          <button
-            type="submit"
-            className="pricing-button"
-            disabled={saving}
-          >
-            Save Standard Pricing
-          </button>
-
-        </form>
-
-      </div>
-
-      {/* SEASONAL PRICING */}
-
-      <div className="pricing-card">
-
-        <h3>Seasonal Pricing</h3>
-
-        <p>
-          Set special rates for holidays, peak seasons
-          or individual dates.
-        </p>
-
-        <button
-          type="button"
-          className="pricing-button"
-          disabled={saving}
-          onClick={() => {
-            setSeason({ ...EMPTY_SEASON })
-            setShowForm(true)
-            setError('')
-            setMessage('')
-          }}
-        >
-          + Add Pricing Period
-        </button>
-
-        {showForm && (
-
-          <form
-            className="pricing-season-form"
-            onSubmit={handleSaveSeason}
-          >
-
-            <h3>
-              {season.id
-                ? 'Edit Pricing Period'
-                : 'New Pricing Period'}
-            </h3>
-
-            <label>
-              Period name
-
-              <input
-                type="text"
-                placeholder="e.g. Christmas Holidays"
-                maxLength="100"
-                required
-                value={season.name}
-                onChange={event =>
-                  setSeason({
-                    ...season,
-                    name: event.target.value
-                  })
-                }
-              />
-            </label>
-
-            <div className="pricing-fields">
-
-              <label>
-                Start date
-
-                <input
-                  type="date"
-                  required
-                  value={season.startDate}
-                  onChange={event =>
-                    setSeason({
-                      ...season,
-                      startDate: event.target.value
-                    })
-                  }
-                />
-              </label>
-
-              <label>
-                End date (inclusive)
-
-                <input
-                  type="date"
-                  required
-                  min={season.startDate}
-                  value={season.endDate}
-                  onChange={event =>
-                    setSeason({
-                      ...season,
-                      endDate: event.target.value
-                    })
-                  }
-                />
-              </label>
-
-              <label>
-                Nightly rate (R)
-
-                <input
-                  type="number"
-                  min="1"
-                  max="100000"
-                  step="1"
-                  required
-                  value={season.nightlyRate}
-                  onChange={event =>
-                    setSeason({
-                      ...season,
-                      nightlyRate: event.target.value
-                    })
-                  }
-                />
-              </label>
-
-              
-
-            </div>
-
-            <div className="pricing-actions">
+              </div>
 
               <button
                 type="submit"
                 className="pricing-button"
                 disabled={saving}
               >
-                Save Pricing Period
+                Save Standard Pricing
               </button>
 
-              <button
-                type="button"
-                className="pricing-secondary-button"
-                disabled={saving}
-                onClick={() => {
-                  setShowForm(false)
-                  setSeason({ ...EMPTY_SEASON })
-                  setError('')
-                }}
-              >
-                &#8592; Back to Pricing
-              </button>
-
-            </div>
-
-          </form>
-
-        )}
-
-        {/* EXISTING SEASONS */}
-
-        <div className="pricing-season-list">
-
-          {seasons.length === 0 && (
-            <p>No seasonal pricing periods configured.</p>
-          )}
-
-          {seasons.map(item => (
-
-            <div
-              className="pricing-season-item"
-              key={item.id}
+            </form>
+          </fieldset>
+        </Option>
+        <Option title="Seasonal Pricing" summary={seasons.length + (seasons.length === 1 ? ' pricing period' : ' pricing periods')}>
+          <fieldset disabled={vatDirty}>
+            <p>Set rates per person per night for a season or a single date.</p>
+            <button
+              type="button"
+              className="pricing-button"
+              disabled={saving}
+              onClick={() => {
+                setSeason({ ...EMPTY_SEASON })
+                setShowForm(true)
+                setError('')
+                setMessage('')
+              }}
             >
+              + Add Pricing Period
+            </button>
 
-              <div>
+            {showForm && (
 
-                <h4>{item.name}</h4>
+              <form
+                className="pricing-season-form"
+                onSubmit={handleSaveSeason}
+              >
 
-                <p>
-                  {item.startDate} to {item.endDate}
-                </p>
+                <h3>
+                  {season.id
+                    ? 'Edit Pricing Period'
+                    : 'New Pricing Period'}
+                </h3>
 
-                <p>
-                  <strong>R{item.nightlyRate}</strong>
-                  {' per person, per night'}
-                </p>
+                <label>
+                  Period name
 
-                
+                  <input
+                    type="text"
+                    placeholder="e.g. Christmas Holidays"
+                    maxLength="100"
+                    required
+                    value={season.name}
+                    onChange={event =>
+                      setSeason({
+                        ...season,
+                        name: event.target.value
+                      })
+                    }
+                  />
+                </label>
 
-              </div>
+                <div className="pricing-fields">
 
-              <div className="pricing-actions">
+                  <label>
+                    Start date
 
-                <button
-                  type="button"
-                  className="pricing-secondary-button"
-                  disabled={saving}
-                  onClick={() => handleEdit(item)}
+                    <input
+                      type="date"
+                      required
+                      value={season.startDate}
+                      onChange={event =>
+                        setSeason({
+                          ...season,
+                          startDate: event.target.value
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    End date (inclusive)
+
+                    <input
+                      type="date"
+                      required
+                      min={season.startDate}
+                      value={season.endDate}
+                      onChange={event =>
+                        setSeason({
+                          ...season,
+                          endDate: event.target.value
+                        })
+                      }
+                    />
+                  </label>
+
+                  <label>
+                    Nightly rate (R)
+
+                    <input
+                      type="number"
+                      min="1"
+                      max="100000"
+                      step="1"
+                      required
+                      value={season.nightlyRate}
+                      onChange={event =>
+                        setSeason({
+                          ...season,
+                          nightlyRate: event.target.value
+                        })
+                      }
+                    />
+                  </label>
+
+                </div>
+
+                <div className="pricing-actions">
+
+                  <button
+                    type="submit"
+                    className="pricing-button"
+                    disabled={saving}
+                  >
+                    Save Pricing Period
+                  </button>
+
+                  <button
+                    type="button"
+                    className="pricing-secondary-button"
+                    disabled={saving}
+                    onClick={() => {
+                      setShowForm(false)
+                      setSeason({ ...EMPTY_SEASON })
+                      setError('')
+                    }}
+                  >
+                    &#8592; Back to Pricing
+                  </button>
+
+                </div>
+
+              </form>
+
+            )}
+
+            {/* EXISTING SEASONS */}
+
+            <div className="pricing-season-list">
+
+              {seasons.length === 0 && (
+                <p>No seasonal pricing periods configured.</p>
+              )}
+
+              {seasons.map(item => (
+
+                <div
+                  className="pricing-season-item"
+                  key={item.id}
                 >
-                  Edit
-                </button>
 
-                <button
-                  type="button"
-                  className="pricing-delete-button"
-                  disabled={saving}
-                  onClick={() => handleDelete(item)}
-                >
-                  Delete
-                </button>
+                  <div>
 
-              </div>
+                    <h4>{item.name}</h4>
+
+                    <p>
+                      {item.startDate} to {item.endDate}
+                    </p>
+
+                    <p>
+                      <strong>{zar(item.nightlyRate * 100)}</strong>
+                      {' per person, per night'}
+                    </p>
+
+                  </div>
+
+                  <div className="pricing-actions">
+
+                    <button
+                      type="button"
+                      className="pricing-secondary-button"
+                      disabled={saving}
+                      onClick={() => handleEdit(item)}
+                    >
+                      Edit
+                    </button>
+
+                    <button
+                      type="button"
+                      className="pricing-delete-button"
+                      disabled={saving}
+                      onClick={() => handleDelete(item)}
+                    >
+                      Delete
+                    </button>
+
+                  </div>
+
+                </div>
+
+              ))}
 
             </div>
-
-          ))}
-
-        </div>
-
-      </div>
-
+          </fieldset>
+        </Option>
+        {localFinance && <Option title="VAT Settings" summary={vatSummary}>
+          <VatSettings key={settings.version} settings={settings} dirty={vatDirty}
+            setDirty={setVatDirty} locked={saving || Number(settings.nightlyRate) !== savedRate}
+            refresh={async () => {
+              await refreshPricing()
+              setVatDirty(false)
+              setMessage('VAT settings saved.')
+              setError('')
+            }} />
+        </Option>}
+      </AdminAccordion>
     </section>
   )
 }
-

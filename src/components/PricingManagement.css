@@ -2,17 +2,8 @@
 .pricing-management {
   width: 100%;
   box-sizing: border-box;
-  margin: 30px 0;
-  padding: 24px;
-  background: #f4f9fd;
-  border: 1px solid #c9dfef;
-  border-radius: 12px;
   color: #082f6d;
-}
-
-.pricing-management h2 {
-  margin: 0 0 10px;
-  font-size: 24px;
+  overflow-wrap: anywhere;
 }
 
 .pricing-management h3 {
@@ -23,16 +14,6 @@
 .pricing-management p {
   margin: 8px 0;
   line-height: 1.5;
-}
-
-/* PRICING CARDS */
-
-.pricing-card {
-  margin-top: 20px;
-  padding: 20px;
-  background: #ffffff;
-  border: 1px solid #d5e5f2;
-  border-radius: 10px;
 }
 
 /* FORM FIELDS */
@@ -134,10 +115,8 @@
 
 .pricing-season-form {
   margin-top: 20px;
-  padding: 20px;
-  background: #f4f9fd;
-  border: 1px solid #c9dfef;
-  border-radius: 8px;
+  padding-top: 16px;
+  border-top: 1px solid #d5e5f2;
 }
 
 /* SAVED PRICING PERIODS */
@@ -154,10 +133,8 @@
   justify-content: space-between;
   align-items: center;
   gap: 20px;
-  padding: 16px;
-  background: #f8fbfd;
-  border: 1px solid #d5e5f2;
-  border-radius: 8px;
+  padding: 12px 0;
+  border-top: 1px solid #d5e5f2;
   overflow-wrap: anywhere;
 }
 
@@ -194,16 +171,6 @@
 /* MOBILE RESPONSIVE DESIGN */
 
 @media (max-width: 600px) {
-  .pricing-management {
-    padding: 14px;
-    margin: 20px 0;
-  }
-
-  .pricing-card,
-  .pricing-season-form {
-    padding: 14px;
-  }
-
   .pricing-fields {
     grid-template-columns: 1fr;
   }
@@ -218,7 +185,7 @@
   }
 
   .pricing-actions button {
-    flex: 1;
+    flex: 1 1 100%;
   }
 
   .pricing-button {
@@ -228,4 +195,13 @@
   .pricing-management input {
     font-size: 16px;
   }
+}
+
+.pricing-management input[type=checkbox] { width: auto; align-self: flex-start; }
+.pricing-management select, .price-method select {
+  max-width: 100%; padding: 10px; border-radius: 7px; color: #082f6d;
+  border: 1px solid #b7d0e4; background: white; font: inherit;
+}
+@media (max-width: 600px) {
+  .admin-advanced { padding: 10px !important; }
 }

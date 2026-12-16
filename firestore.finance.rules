@@ -1,0 +1,89 @@
+
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =====================================================
+    // 1. ADMINISTRATOR AUTHENTICATION
+    // =====================================================
+
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.uid == 'qCMUIllRSgRmTucv7Tlqz5PJ3gl2';
+    }
+
+    // =====================================================
+    // 2. VALIDATE BOOKING DATES
+    // =====================================================
+
+    function validBookingDates(checkIn, checkOut) {
+      return checkIn is string
+        && checkOut is string
+        && checkIn.matches('\\d{4}-\\d{2}-\\d{2}')
+        && checkOut.matches('\\d{4}-\\d{2}-\\d{2}')
+        && checkIn < checkOut
+
+        // Parse dates as UTC timestamps.
+        && timestamp.value(checkIn + 'T00:00:00Z')
+          < timestamp.value(checkOut + 'T00:00:00Z')
+
+        // Maximum permitted stay: 30 nights.
+        && timestamp.value(checkOut + 'T00:00:00Z')
+          - timestamp.value(checkIn + 'T00:00:00Z')
+          <= duration.value(30, 'd');
+    }
+
+    // Only the local callable writes reservations, nights and private financial data.
+    match /bookings/{id} {
+      allow read: if isAdmin();
+    }
+    match /publicAvailability/{id} {
+      allow read: if true;
+    }
+
+match /bookingRequests/{requestId} {
+
+  // Only the administrator can view customer details.
+  allow read: if isAdmin();
+
+  // Only the validated quotation callable creates requests.
+
+
+}
+
+match /pricingSettings/{settingId} {
+
+  allow read: if settingId == 'default';
+
+  // Versioned changes go through the administrator callable.
+}
+
+// =====================================================
+// 9. SEASONAL PRICING
+// =====================================================
+
+match /seasonalPricing/{seasonId} {
+
+  allow read: if true;
+
+  // Versioned changes go through the administrator callable.
+}
+
+    // =====================================================
+    // 7. DENY ALL OTHER ACCESS
+    // =====================================================
+
+    // Phase 1A. No client access, including administrator SDK clients.
+    match /bookingAccounts/{path=**} {
+      allow read, write: if false;
+    }
+    match /financialOperations/{path=**} {
+      allow read, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

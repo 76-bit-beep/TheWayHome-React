@@ -1,10 +1,11 @@
 
 {
   "firestore":{
-    "rules":"firestore.rules"
+    "rules":"firestore.finance.rules"
   },
   "functions": {"source":"functions"},
   "emulators":{
+    "auth":{"host":"127.0.0.1","port":9099},
     "functions":{"host":"127.0.0.1","port":5002},
     "firestore":{
       "host":"127.0.0.1",

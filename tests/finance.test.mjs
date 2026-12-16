@@ -1,19 +1,22 @@
+import {terms, quotation} from '../functions/pricing.js'
+import {paymentHistory} from '../src/utils/paymentHistory.js'
+import {requirement, remainingDeposit, position} from '../functions/deposit.js'
 import {Buffer} from 'node:buffer'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
 import {readFileSync} from 'node:fs'
 import {initializeTestEnvironment, assertFails} from '@firebase/rules-unit-testing'
-import {doc, getDoc, setDoc, deleteDoc, getDocs, collection} from 'firebase/firestore'
+import {doc, getDoc, setDoc, deleteDoc, getDocs, collection, serverTimestamp, updateDoc} from 'firebase/firestore'
 import {authorize} from '../functions/index.js'
-import {agreedCents, cents, summarize, validate} from '../functions/ledger.js'
+import {agreedCents, cents, summarize, validate, post} from '../functions/ledger.js'
 
 const uid = 'qCMUIllRSgRmTucv7Tlqz5PJ3gl2'
 const projectId = 'demo-thewayhome'
 const target = {source: 'bookingRequests', sourceId: 'pending'}
 const open = {...target, operationId: randomUUID(), type: 'open', agreedTotal: 1}
 const payment = amount => ({...target, operationId: randomUUID(), type: 'payment',
-  amount, reference: 'test', method: 'cash', receivedOn: '2026-01-01'})
+  amount, reference: randomUUID(), method: 'cash', receivedOn: '2026-01-01'})
 
 test('Exact cents, agreed prices and input boundaries', () => {
   assert.equal(cents('0.10') + cents('0.2'), 30)
@@ -55,7 +58,7 @@ async function call(data, actor = uid) {
 
 test('Callable ledger and Firestore restrictions', async t => {
   const env = await initializeTestEnvironment({projectId, firestore: {
-    host: '127.0.0.1', port: 8081, rules: readFileSync('firestore.rules', 'utf8')
+    host: '127.0.0.1', port: 8081, rules: readFileSync('firestore.finance.rules', 'utf8')
   }})
   t.after(() => env.cleanup())
   await env.clearFirestore()
@@ -126,4 +129,311 @@ test('Callable ledger and Firestore restrictions', async t => {
       await assertFails(deleteDoc(ref))
     }
   }
+})
+
+test('Secure confirmation, history and cancellation', async t => {
+  const env = await initializeTestEnvironment({projectId, firestore: {
+    host: '127.0.0.1', port: 8081, rules: readFileSync('firestore.finance.rules', 'utf8')
+  }})
+  t.after(() => env.cleanup())
+  await env.clearFirestore()
+  const db = env.authenticatedContext(uid).firestore()
+  const {version} = await call({type:'standard', rate:400, operationId:randomUUID(), version:null})
+  const stay = {guestName: 'Test guest', email: '', phone: '', notes: '', guests: 2,
+    checkIn: '2028-05-01', checkOut: '2028-05-03'}
+  const manual = async (agreedTotal = 100, terms = {}) => {
+    const id = randomUUID()
+    const command = {type: 'manual', source: 'bookingRequests', sourceId: id, operationId: id,
+      ...stay, version, agreedTotal, originalQuotedTotal: 1600, complimentary: agreedTotal === 0,
+      unit: 'percentage', value: agreedTotal ? 5000 : 0, zeroApproved: false, reason: '', ...terms}
+    assert.deepEqual(await call(command), await call(command))
+    return id
+  }
+  const action = (id, type, extra = {}, source = 'bookingRequests') =>
+    ({source, sourceId: id, operationId: randomUUID(), type, ...extra})
+  const book = id => action(id, 'confirm', {complimentary: false})
+  const pay = (id, amount) => ({...payment(amount), sourceId: id})
+  await assert.rejects(manual(0, {complimentary: false}), /complimentary/)
+  await assert.rejects(manual(100, {value: 10001}), /percentage/)
+  await assert.rejects(manual(100, {value: 0}), /Explicit/)
+  await assert.rejects(manual(100, {value: 0, zeroApproved: true}), /audit reason/)
+  const waivedId = await manual(100, {value: 0, zeroApproved: true, reason: 'Owner waiver'})
+  assert.equal((await call(action(waivedId, 'inspect'))).zeroApproved, true)
+  const fixed = await manual(101, {unit: 'amount', value: 1234})
+  const view = await call(action(fixed, 'inspect'))
+  assert.equal((await getDoc(doc(db, 'bookingRequests', fixed))).data().status, 'pending')
+  assert.equal((await getDoc(doc(db, 'publicAvailability', stay.checkIn))).exists(), false)
+  assert.equal(view.totalPaidCents, 0)
+  assert.equal(view.requiredDepositCents, 1234)
+  assert.equal(view.outstandingCents, 10100)
+  assert.deepEqual(view.history, [])
+  const id = await manual()
+  await assert.rejects(call(action(id, 'open', {agreedTotal: 100})), /Account already exists/)
+  await assert.rejects(call(book(id)), /FAILED_PRECONDITION/)
+  await assert.rejects(call({...book(id), complimentary: true}), /FAILED_PRECONDITION/)
+  const inspect = () => call(action(id, 'overview'))
+  const configure = async (unit, value, reason = '', zeroApproved = false) => {
+    const {revision} = await inspect()
+    return call(action(id, 'configure', {unit, value, reason, zeroApproved, revision}))
+  }
+  assert.equal((await inspect()).requiredDepositCents, 5000)
+  assert.equal((await configure('percentage', 3333)).requiredDepositCents, 3333)
+  await assert.rejects(configure('amount', 10001), /FAILED_PRECONDITION/)
+  const deposit = pay(id, '25')
+  await call(deposit)
+  assert.equal(position(await inspect()), 'partial')
+  assert.equal(remainingDeposit(await inspect()), 833)
+  await assert.rejects(call(book(id)), /Required deposit/)
+  await assert.rejects(configure('amount', 2500), /audit reason/)
+  await assert.rejects(configure('amount', 0, 'Unapproved'), /Explicit/)
+  assert.equal((await configure('amount', 2500, 'Owner adjustment')).depositBps, 2500)
+  assert.equal(position(await inspect()), 'met')
+  await env.withSecurityRulesDisabled(async context => {
+    const changes = await getDocs(collection(context.firestore(), 'bookingAccounts/bookingRequests_' + id + '/depositChanges'))
+    assert.ok(changes.docs.some(d => d.data().previousCents === 3333 && d.data().actorUid === uid
+      && d.data().reason === 'Owner adjustment' && d.data().totalPaidCents === 2500))
+  })
+  await assert.rejects(call({...deposit, operationId: randomUUID()}), /FAILED_PRECONDITION/)
+  await assert.rejects(call(action(id, 'decline')), /FAILED_PRECONDITION/)
+  await assert.rejects(call(book(id), 'other'), /PERMISSION_DENIED/)
+  const attempt = book(id)
+  const race = await Promise.allSettled([call(attempt), call(book(id))])
+  assert.equal(race.filter(r => r.status === 'fulfilled').length, 1)
+  const {bookingId} = race.find(r => r.status === 'fulfilled').value
+  const reservation = doc(db, 'bookings', bookingId)
+  const request = doc(db, 'bookingRequests', id)
+  const night = doc(db, 'publicAvailability', stay.checkIn)
+  const saved = (await getDoc(reservation)).data()
+  assert.equal(saved.accountId, 'bookingRequests_' + id)
+  assert.equal(saved.originalQuotedTotal, 1600)
+  assert.equal(saved.agreedTotal, 100)
+  assert.equal((await getDoc(night)).data().bookingId, bookingId)
+  await assertFails(deleteDoc(reservation))
+  await assertFails(deleteDoc(request))
+  await assertFails(deleteDoc(night))
+  await assertFails(setDoc(doc(db, 'bookings/forged'), {...stay, status: 'confirmed', source: 'manual'}))
+  const confirmed = type => action(bookingId, type, {}, 'bookings')
+  await assert.rejects(call({...confirmed('reversal'), reverses: deposit.operationId,
+    reason: 'Remove only payment'}), /last payment/)
+  const balance = {...payment('75'), source: 'bookings', sourceId: bookingId}
+  assert.equal((await call(balance)).paymentStatus, 'paid')
+  const before = await call(confirmed('inspect'))
+  assert.equal(before.history.length, 2)
+  assert.equal(before.depositCents, 2500)
+  assert.equal(before.outstandingCents, 0)
+  const other = 'web'
+  const guest = env.unauthenticatedContext().firestore()
+  const webRequest = {...stay, email: 'guest@example.test', phone: '01234', status: 'pending',
+    quotedTotal: 100, currency: 'ZAR', nights: 2, minimumStay: 1, priceBreakdown: [{}, {}],
+    createdAt: serverTimestamp()}
+  await assertFails(setDoc(doc(guest, 'bookingRequests', other), webRequest))
+  // Legacy request predates server-verified quotes.
+  await env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), 'bookingRequests', other), webRequest))
+  await assertFails(setDoc(doc(guest, 'bookingRequests/forged'), {...webRequest, accountId: id}))
+  await assertFails(updateDoc(doc(db, 'bookingRequests', other), {status: 'accepted', bookingId}))
+  await assertFails(deleteDoc(doc(db, 'bookingRequests', other)))
+  await assertFails(setDoc(doc(db, 'publicAvailability/2028-05-04'), {bookingId, status: 'confirmed'}))
+  await env.withSecurityRulesDisabled(async context => {
+    await setDoc(doc(context.firestore(), 'bookings/old'), {...stay, status: 'confirmed', source: 'manual'})
+  })
+  const legacy = await call(action('old', 'inspect', {}, 'bookings'))
+  assert.equal(legacy.paymentStatus, 'unknown')
+  await call(action(other, 'open', {agreedTotal: 100}))
+  const shortcut = {...pay(other, '50'), shortcut: 'deposit'}
+  await assert.rejects(call({...shortcut, amount: '49'}), /Amount changed/)
+  assert.deepEqual(await call(shortcut), await call(shortcut))
+  await assert.rejects(call({...shortcut, operationId: randomUUID(), reference: 'retry'}), /Amount changed/)
+  await call({...pay(other, '50'), shortcut: 'full'})
+  await assert.rejects(call(book(other)), /Dates no longer available/)
+  assert.equal((await call(action(other, 'inspect'))).totalPaidCents, 10000)
+  await assert.rejects(call(confirmed('cancel'), 'other'), /PERMISSION_DENIED/)
+  const changeOwner = owner => env.withSecurityRulesDisabled(async context => {
+    await updateDoc(doc(context.firestore(), 'publicAvailability/2028-05-02'), {bookingId: owner})
+  })
+  await changeOwner('different-booking')
+  await assert.rejects(call(confirmed('cancel')), /ownership mismatch/)
+  assert.equal((await getDoc(night)).data().bookingId, bookingId)
+  assert.equal((await getDoc(reservation)).data().status, 'confirmed')
+  await changeOwner(bookingId)
+  const cancel = confirmed('cancel')
+  assert.deepEqual(await call(cancel), await call(cancel))
+  assert.equal((await getDoc(reservation)).data().status, 'cancelled')
+  assert.equal((await getDoc(request)).data().status, 'cancelled')
+  assert.equal((await getDoc(night)).exists(), false)
+  assert.equal((await getDoc(doc(db, 'publicAvailability/2028-05-02'))).exists(), false)
+  assert.deepEqual(await call(confirmed('inspect')), before)
+  await assert.rejects(call({...balance, operationId: randomUUID()}), /FAILED_PRECONDITION/)
+  const full = book(other)
+  const web = await call(full)
+  assert.deepEqual(await call(full), web)
+  assert.equal((await getDoc(doc(db, 'bookings', web.bookingId))).data().source, 'request')
+  const webAction = (type, extra) => action(web.bookingId, type, extra, 'bookings')
+  await call(webAction('reversal', {reverses: shortcut.operationId, reason: 'Correction'}))
+  const webView = await call(webAction('overview'))
+  await call(webAction('configure', {unit: 'percentage', value: 7500, reason: 'Revised terms',
+    revision: webView.revision, zeroApproved: false}))
+  const topup = {...pay(web.bookingId, '25'), source: 'bookings', shortcut: 'deposit'}
+  await call(topup)
+  assert.equal(position(await call(webAction('overview'))), 'met')
+  await call(webAction('reversal', {reverses: topup.operationId, reason: 'Correction'}))
+  assert.equal(position(await call(webAction('overview'))), 'partial')
+  assert.equal((await getDoc(doc(db, 'bookings', web.bookingId))).data().status, 'confirmed')
+  await call(webAction('cancel'))
+  const waiver = await manual()
+  const waiverAccount = doc(db, 'bookingAccounts/bookingRequests_' + waiver)
+  await env.withSecurityRulesDisabled(async context => {
+    const ref = doc(context.firestore(), waiverAccount.path)
+    const old = (await getDoc(ref)).data()
+    delete old.requiredDepositCents
+    delete old.depositBps
+    await setDoc(ref, old)
+  })
+  const prior = await call(action(waiver, 'inspect'))
+  assert.equal(prior.requiredDepositCents, null)
+  await assert.rejects(call(book(waiver)), /Required deposit/)
+  const exception = action(waiver, 'configure', {unit: 'amount', value: 0,
+    reason: 'Owner waiver', revision: prior.revision, zeroApproved: true})
+  await assert.rejects(call({...exception, reason: ''}), /audit reason/)
+  await call(exception)
+  const waived = await call(book(waiver))
+  await call(action(waived.bookingId, 'cancel', {}, 'bookings'))
+  const immediate = await manual()
+  await call({...pay(immediate, '100'), shortcut: 'full'})
+  const settled = await call(book(immediate))
+  assert.equal(position(await call(action(settled.bookingId, 'overview', {}, 'bookings'))), 'full')
+  await call(action(settled.bookingId, 'cancel', {}, 'bookings'))
+  const combined = (requestId, amount, shortcut = 'deposit') =>
+    ({...pay(requestId, amount), shortcut, confirmBooking: true})
+  const firstId = await manual()
+  const rival = await manual()
+  await assert.rejects(call(combined(firstId, '49')), /Amount changed/)
+  await assert.rejects(call(combined(firstId, '50'), 'other'), /PERMISSION_DENIED/)
+  const command = combined(firstId, '50')
+  const [firstResult, retry] = await Promise.all([call(command), call(command)])
+  assert.deepEqual(firstResult, retry)
+  const linked = firstResult.bookingId
+  assert.equal((await getDoc(night)).data().bookingId, linked)
+  assert.equal((await getDoc(doc(db, 'bookings', linked))).data().accountId, firstResult.accountId)
+  const linkedAction = (type, extra) => action(linked, type, extra, 'bookings')
+  const history = () => call(linkedAction('inspect'))
+  assert.equal((await history()).history.length, 1)
+  await assert.rejects(call(combined(firstId, '50')), /no longer active/)
+  const conflict = combined(rival, '50')
+  await assert.rejects(call(conflict), /No payment recorded/)
+  assert.deepEqual((await call(action(rival, 'inspect'))).history, [])
+  const separate = pay(rival, '50')
+  await call({...separate, reference: conflict.reference})
+  await assert.rejects(call(book(rival)), /Payment remains recorded/)
+  const additional = {...payment('10'), source: 'bookings', sourceId: linked, receivedOn: '2025-12-30'}
+  await call(additional)
+  await call({...payment('15'), source: 'bookings', sourceId: linked})
+  await call(linkedAction('reversal', {reverses: additional.operationId, reason: 'Correct receipt'}))
+  const corrected = await history()
+  assert.equal(corrected.outstandingCents, 3500)
+  const items = paymentHistory(corrected)
+  assert.equal(items[0].id, additional.operationId)
+  assert.equal(items[0].reversed, true)
+  assert.deepEqual(items.map(item => item.label), ['Additional payment', 'Deposit received', 'Additional payment', 'Reversal'])
+  assert.equal((await getDoc(night)).data().bookingId, linked)
+  await call(linkedAction('cancel'))
+  const recovery = await call(book(rival))
+  assert.equal((await call(action(recovery.bookingId, 'inspect', {}, 'bookings'))).history.length, 1)
+  await call(action(recovery.bookingId, 'cancel', {}, 'bookings'))
+  const contenders = [await manual(), await manual()]
+  const outcomes = await Promise.allSettled(contenders.map(candidate => call(combined(candidate, '100', 'full'))))
+  assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1)
+  const winner = outcomes.find(result => result.status === 'fulfilled').value
+  const loser = contenders[outcomes.findIndex(result => result.status === 'rejected')]
+  assert.equal((await call(action(loser, 'inspect'))).totalPaidCents, 0)
+  const upfront = await call(action(winner.bookingId, 'inspect', {}, 'bookings'))
+  assert.equal(upfront.outstandingCents, 0)
+  assert.deepEqual(paymentHistory(upfront).map(item => item.label), ['Full payment'])
+  await call(action(winner.bookingId, 'cancel', {}, 'bookings'))
+  const free = await manual(0)
+  await assert.rejects(call(book(free)), /FAILED_PRECONDITION/)
+  assert.ok((await call({...book(free), complimentary: true})).bookingId)
+})
+
+test('Deposit rounding and limits', () => {
+  assert.equal(requirement(100, 'percentage', 1250).requiredDepositCents, 13)
+  assert.equal(requirement(100, 'percentage', 1249).requiredDepositCents, 12)
+  assert.equal(requirement(1500000000, 'percentage', 10000).requiredDepositCents, 1500000000)
+  assert.equal(requirement(100, 'percentage', 10001), null)
+  assert.equal(requirement(100, 'amount', 0.1), null)
+  assert.equal(position({paymentStatus: 'unknown'}), 'unknown')
+  const account = {...summarize(10000, 0, 0), requiredDepositCents: 10000, currency: 'ZAR'}
+  const paid = post(account, {...payment('100'), shortcut: 'deposit'})
+  assert.equal(paid.summary.depositCents, 10000)
+  assert.equal(position(paid.summary), 'full')
+})
+
+test('VAT rounding and rate precedence on gross deposits', () => {
+  const vat = {enabled:true,bps:1500,method:'exclusive'}
+  assert.equal(terms(1600).vatCents,0)
+  assert.equal(terms(1600,vat).requiredDepositCents,92000)
+  const included = terms(1600,{...vat,method:'inclusive'})
+  assert.equal(included.netCents,139130)
+  assert.equal(included.vatCents,20870)
+  assert.equal(terms(1,{...vat,bps:1250}).vatCents,13)
+  const season = {name:'Peak',startDate:'2028-04-02',endDate:'2028-04-08',nightlyRate:500}
+  const mixed = quotation('2028-04-01','2028-04-04',2,{vat,currency:'ZAR',nightlyRate:400},
+    [season,{...season,endDate:'2028-04-02',nightlyRate:600}])
+  assert.equal(mixed.snapshot.grossCents,345000)
+})
+
+test('Private VAT registration, authoritative quotes and immutable agreements', async t => {
+  const env = await initializeTestEnvironment({projectId, firestore: {
+    host:'127.0.0.1',port:8081,rules:readFileSync('firestore.finance.rules','utf8')
+  }})
+  t.after(()=>env.cleanup())
+  await env.clearFirestore()
+  const guest = env.unauthenticatedContext().firestore()
+  const admin = env.authenticatedContext(uid).firestore()
+  const change = data => call({...data,operationId:randomUUID()})
+  const base = await change({type:'standard',rate:401,version:null})
+  const vat = {type:'vat',version:base.version,enabled:true,bps:1500,method:'exclusive',
+    approved:true,registration:'4123456789'}
+  for (const actor of [null,'other']) {
+    await assert.rejects(call({...vat,operationId:randomUUID()},actor))
+    await assert.rejects(call({type:'readVat'},actor))
+  }
+  for (const invalid of [{approved:false},{registration:'bad'},{method:'free'},{bps:0},{bps:150.5}])
+    await assert.rejects(change({...vat,...invalid}),/INVALID_ARGUMENT/)
+  const {version} = await change(vat)
+  await assert.rejects(change(vat),/Pricing changed/)
+  for (const path of ['privateBusiness/vat','pricingHistory/'+version]) {
+    await assertFails(getDoc(doc(guest,path)))
+    await assertFails(setDoc(doc(admin,path),{}))
+  }
+  const settings = (await getDoc(doc(guest,'pricingSettings/default'))).data()
+  assert.equal(JSON.stringify(settings).includes(vat.registration),false)
+  await assertFails(setDoc(doc(admin,'pricingSettings/default'),settings))
+  const snapshot = terms(802,settings.vat,version)
+  const request = {type:'request',operationId:randomUUID(),guestName:'Guest',phone:'12345',
+    email:'guest@example.test',notes:'',guests:2,checkIn:'2028-05-01',checkOut:'2028-05-02',snapshot}
+  await assert.rejects(call({...request,snapshot:{...snapshot,grossCents:1}},null),/Pricing changed/)
+  await assert.rejects(call({...request,agreedTotal:1},null),/Invalid request/)
+  const {requestId} = await call(request,null)
+  const action = (type,data={}) => change({type,source:'bookingRequests',sourceId:requestId,...data})
+  await action('open',{agreedTotal:802})
+  const view = await action('inspect')
+  assert.equal(view.agreedTotalCents,92230)
+  assert.equal(view.requiredDepositCents,46115)
+  const period = {name:'Peak',startDate:'2028-04-01',endDate:'2028-04-08',nightlyRate:500,minimumStay:1}
+  const peak = await change({type:'period',period,id:null,version})
+  await assert.rejects(change({type:'period',period,id:null,version:peak.version}),/cannot overlap/)
+  const special = await change({type:'period',id:null,version:peak.version,period:{...period,endDate:period.startDate,nightlyRate:600}})
+  const specialQuote = terms(2200,settings.vat,special.version)
+  await call({...request,operationId:randomUUID(),checkIn:'2028-04-01',checkOut:'2028-04-03',snapshot:specialQuote},null)
+  await change({...vat,version:special.version,enabled:false})
+  await assert.rejects(call({...request,operationId:randomUUID()},null),/Pricing changed/)
+  assert.deepEqual((await action('inspect')).agreement,view.agreement)
+  await action('amendVat',{revision:view.revision,method:'inclusive',reason:'Agreed with guest'})
+  const edited = await action('inspect')
+  assert.equal(edited.agreedTotalCents,80200)
+  assert.equal(edited.requiredDepositCents,40100)
+  assert.equal((await getDoc(doc(admin,'bookingRequests',requestId))).data().quotation.grossCents,92230)
+  await call({...payment('1'),sourceId:requestId})
+  await assert.rejects(action('amendVat',{revision:(await action('inspect')).revision,
+    method:'exclusive',reason:'Change'}),/without history/)
 })

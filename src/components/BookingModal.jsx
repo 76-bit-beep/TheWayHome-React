@@ -1,11 +1,14 @@
+import Bill from './Bill.jsx'
+import {terms} from '../../functions/pricing.js'
+import {zar} from '../utils/zar.js'
+import {finance} from '../utils/adminFinance.js'
 
-import {useEffect, useState} from 'react'
-import {addDoc, collection, getDocsFromServer, onSnapshot, serverTimestamp} from 'firebase/firestore'
-import {db} from '../firebase.js'
+import {useEffect, useEffectEvent, useState} from 'react'
+import {addDoc, doc, collection, getDocsFromServer, onSnapshot, serverTimestamp} from 'firebase/firestore'
+import {db, localFinance} from '../firebase.js'
 import {
-  DEFAULT_PRICING,
   loadPricing,
-  calculateBookingPrice
+  quotation
 } from '../utils/pricing.js'
 import './BookingModal.css'
 
@@ -71,7 +74,7 @@ function BookingModal({isOpen, onClose}) {
   const [blockedNights, setBlockedNights] = useState(new Set())
   const [availabilityLoading, setAvailabilityLoading] = useState(true)
   const [availabilityError, setAvailabilityError] = useState('')
-  const [pricingSettings, setPricingSettings] = useState(DEFAULT_PRICING)
+  const [pricingSettings, setPricingSettings] = useState(null)
   const [seasonalPricing, setSeasonalPricing] = useState([])
   const [pricingLoading, setPricingLoading] = useState(true)
   const [pricingError, setPricingError] = useState('')
@@ -79,46 +82,51 @@ function BookingModal({isOpen, onClose}) {
   useEffect(() => {
   if (!isOpen) return
 
-  let active = true
+    let active = true
+    let generation = 0
+    const refresh = async () => {
+      const current = ++generation
+      try {
+        const {settings, seasons} = await loadPricing()
+        if (!active || current !== generation) return
+        setPricingSettings(settings)
+        setSeasonalPricing(seasons)
+        setPricingError('')
+        if (current > 1) {
+          setPreview(false)
+          setError('Pricing has changed. Please review the updated price before submitting.')
+        }
+      } catch {
+        if (active && current === generation) {
+          setPreview(false)
+          setPricingError('Unable to verify current pricing. Please reopen the form to retry.')
+        }
+      } finally {
+        if (active && current === generation) setPricingLoading(false)
+      }
+    }
+    const stop = localFinance ? onSnapshot(doc(db,'pricingSettings','default'), refresh,
+      () => {setPricingError('Unable to load current pricing.'); setPricingLoading(false)}) : null
+    if (!localFinance) refresh()
+    return () => {active = false; stop?.()}
+  }, [isOpen])
 
-  setPricingLoading(true)
-  setPricingError('')
-  setPreview(false)
-
-  loadPricing()
-    .then(({settings, seasons}) => {
-      if (!active) return
-
-      setPricingSettings(settings)
-      setSeasonalPricing(seasons)
-    })
-    .catch((err) => {
-      if (!active) return
-
-      console.error('Pricing load failed:', err)
-      setPricingError(
-        'Unable to load current pricing. Please try again.'
-      )
-    })
-    .finally(() => {
-      if (active) setPricingLoading(false)
-    })
-
-  return () => {
-    active = false
-  }
-}, [isOpen])
+  const updateAvailability = useEffectEvent(nights => {
+    setBlockedNights(nights)
+    if (checkIn && checkOut && getOccupiedNights(checkIn, checkOut).some(day => nights.has(day))) {
+      setCheckOut(null)
+      setPreview(false)
+      setError('Those dates are no longer available. Please choose another stay.')
+    }
+  })
 
   useEffect(() => {
     if (!isOpen) return
 
-    setAvailabilityLoading(true)
-    setAvailabilityError('')
-
     const unsubscribe = onSnapshot(
       collection(db, 'publicAvailability'),
       (snapshot) => {
-        setBlockedNights(new Set(snapshot.docs
+        updateAvailability(new Set(snapshot.docs
           .filter((item) => item.data().status === 'confirmed')
           .map((item) => item.id)))
         setAvailabilityLoading(false)
@@ -134,14 +142,7 @@ function BookingModal({isOpen, onClose}) {
     return () => unsubscribe()
   }, [isOpen])
 
-  useEffect(() => {
-    if (!checkIn || !checkOut) return
-    if (getOccupiedNights(checkIn, checkOut).some((night) => blockedNights.has(night))) {
-      setCheckOut(null)
-      setPreview(false)
-      setError('Those dates are no longer available. Please choose another stay.')
-    }
-  }, [blockedNights, checkIn, checkOut])
+
 
   useEffect(() => {
     if (!isOpen) return
@@ -199,7 +200,7 @@ let calculationError = ''
 
 if (checkIn && checkOut && !pricingLoading && !pricingError) {
   try {
-    bookingPrice = calculateBookingPrice(
+    bookingPrice = quotation(
       dateKey(checkIn),
       dateKey(checkOut),
       guests,
@@ -211,7 +212,7 @@ if (checkIn && checkOut && !pricingLoading && !pricingError) {
   }
 }
 
-const total = bookingPrice?.total ?? 0
+const gross = base => zar(terms(base, pricingSettings.vat)?.grossCents)
 
   const resetPreview = () => {
     setPreview(false)
@@ -365,9 +366,12 @@ if (!bookingPrice) {
       }
 
       // Retrieve the latest pricing before submitting.
-const latestPricing = await loadPricing()
+const latestPricing = await loadPricing().catch(error => {
+  setPricingError('Unable to verify current pricing. Please reopen the form to retry.')
+  throw error
+})
 
-const latestBookingPrice = calculateBookingPrice(
+const latestBookingPrice = quotation(
   dateKey(checkIn),
   dateKey(checkOut),
   guests,
@@ -380,7 +384,7 @@ setSeasonalPricing(latestPricing.seasons)
 
 
 if (
-  latestBookingPrice.total !== bookingPrice.total ||
+  JSON.stringify(latestBookingPrice.snapshot) !== JSON.stringify(bookingPrice.snapshot) ||
   JSON.stringify(latestBookingPrice.breakdown) !==
     JSON.stringify(bookingPrice.breakdown)
 ) {
@@ -391,7 +395,11 @@ if (
   return
 }
 
-await addDoc(collection(db, 'bookingRequests'), {
+if (localFinance) {
+  await finance({type:'request', guestName:guestName.trim(), email:email.trim(), phone:phone.trim(),
+    guests:Number(guests), checkIn:dateKey(checkIn), checkOut:dateKey(checkOut),
+    notes:message.trim(), snapshot:latestBookingPrice.snapshot})
+} else await addDoc(collection(db, 'bookingRequests'), {
   guestName:guestName.trim(),
   email:email.trim(),
   phone:phone.trim(),
@@ -414,6 +422,11 @@ await addDoc(collection(db, 'bookingRequests'), {
       setSubmitted(true)
       setPreview(false)
     } catch (err) {
+      setPreview(false)
+      if (err.message?.includes('Pricing changed')) {
+        setError('Pricing has changed. Review the revised quotation before submitting again.')
+        return
+      }
       console.error('Booking request failed:', err)
       setError('Unable to verify availability or submit your request. Please try again.')
     } finally {
@@ -643,7 +656,7 @@ await addDoc(collection(db, 'bookingRequests'), {
     </p>
   )}
 
-  {!pricingLoading && !pricingError && (
+  {pricingSettings && !pricingLoading && !pricingError && (
     <div style={{
       paddingBottom: '12px',
       marginBottom: '10px',
@@ -661,7 +674,7 @@ await addDoc(collection(db, 'bookingRequests'), {
       }}>
         <span>1-2 guests</span>
         <strong>
-          R{(pricingSettings.nightlyRate * 2).toLocaleString('en-ZA')} / night
+          {gross(pricingSettings.nightlyRate * 2)} / night
         </strong>
       </div>
 
@@ -672,7 +685,7 @@ await addDoc(collection(db, 'bookingRequests'), {
       }}>
         <span>Each additional guest</span>
         <strong>
-          + R{pricingSettings.nightlyRate.toLocaleString('en-ZA')} / night
+          + {gross(pricingSettings.nightlyRate)} / night
         </strong>
       </div>
 
@@ -694,7 +707,7 @@ await addDoc(collection(db, 'bookingRequests'), {
 
   {bookingPrice && (
     <>
-      <h4>Nightly Price Breakdown</h4>
+      <details className="billing-section"><summary>Nightly price breakdown</summary>
 
       {bookingPrice.breakdown.map((night) => (
         <div
@@ -711,7 +724,7 @@ await addDoc(collection(db, 'bookingRequests'), {
           <span>
             {night.date} — {night.season}
             <small style={{display: 'block', marginTop: '4px'}}>
-              R{night.nightlyRate.toLocaleString('en-ZA')}
+              {gross(night.nightlyRate)}
               {' × '}
               {night.chargeableGuests ?? night.guests}
               {' chargeable guests'}
@@ -719,25 +732,15 @@ await addDoc(collection(db, 'bookingRequests'), {
           </span>
 
           <strong>
-            R{night.total.toLocaleString('en-ZA')}
+            {zar(night.grossCents)}
           </strong>
         </div>
       ))}
-
-      
-
-      
+      </details>
     </>
   )}
 
-  <div className="booking-total">
-    <span>Estimated total</span>
-    <strong>
-      {bookingPrice
-        ? `R ${total.toLocaleString('en-ZA')}`
-        : '—'}
-    </strong>
-  </div>
+  {bookingPrice && !preview && <Bill snapshot={bookingPrice.snapshot} />}
 
 </div>
 
@@ -838,6 +841,7 @@ await addDoc(collection(db, 'bookingRequests'), {
 
           <button
             type="submit"
+            disabled={pricingLoading || !!pricingError || !!calculationError}
             className="booking-submit"
           >
             Preview Booking Request
@@ -884,9 +888,7 @@ await addDoc(collection(db, 'bookingRequests'), {
               </p>
             )}
 
-            <h3>
-              Estimated total: R {total.toLocaleString('en-ZA')}
-            </h3>
+            {bookingPrice && <Bill snapshot={bookingPrice.snapshot} />}
 
             <p style={{fontWeight:'bold'}}>
               Please review your booking details before submitting.

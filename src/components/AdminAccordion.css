@@ -1,0 +1,50 @@
+.admin-accordion { min-width: 0; color: #082f6d; }
+.admin-option { border-top: 1px solid #c5dcea; }
+.admin-option > h4 { margin: 0; }
+.admin-accordion .option-trigger, .admin-advanced .price-trigger {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 12px;
+  align-items: center;
+  gap: 4px 12px;
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 48px;
+  margin: 0;
+  padding: 12px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: #082f6d;
+  text-align: left;
+  cursor: pointer;
+  font: 600 15px/1.35 Arial, sans-serif;
+}
+.admin-advanced .price-trigger { font-size: 16px; }
+.option-summary { grid-column: 1; font-size: 13px; font-weight: 400; color: #405f79; }
+.option-trigger::after, .price-trigger::after {
+  content: '';
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-2px) rotate(45deg);
+}
+.option-trigger[aria-expanded=true]::after, .price-trigger[aria-expanded=true]::after {
+  transform: translateY(2px) rotate(225deg);
+}
+.admin-accordion .option-trigger:hover, .admin-advanced .price-trigger:hover { background: #dfeffa; }
+.admin-accordion .option-trigger:focus-visible, .price-trigger:focus-visible {
+  outline: 2px solid #075b9e;
+  outline-offset: -2px;
+}
+.option-body { padding: 0 6px 14px; font-size: 14px; overflow-wrap: anywhere; }
+.option-body fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.option-body form { margin: 0; }
+.option-body select { width: 100%; }
+@media (max-width: 600px) {
+  .option-body button, .payments .option-body button { width: 100%; margin: 6px 0 0; }
+  .payments .option-body form { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .option-body input, .option-body select { font-size: 16px; }
+}
