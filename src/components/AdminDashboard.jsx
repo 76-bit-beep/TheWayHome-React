@@ -118,7 +118,7 @@ const overlapsDate = (booking, date) => {
 }
 
 function BookingRow({booking, setBalances, expanded, onToggle, children}) {
-  const price = booking.agreedTotal ?? booking.quotedTotal
+  const price = booking.agreedTotal ?? (booking.reconciledTotalCents != null ? booking.reconciledTotalCents / 100 : booking.quotedTotal)
   const status = booking.status
 
   return (
@@ -1267,7 +1267,7 @@ const handleDeleteReservation = async (booking) => {
     </h3>
   ) : (
     <p style={{color: '#617386'}}>
-      No agreed price recorded.
+      {booking.reconciledTotalCents == null ? 'No agreed price recorded.' : 'Reconciled price ' + zar(booking.reconciledTotalCents)}
     </p>
   )}
 </div>

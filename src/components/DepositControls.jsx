@@ -1,10 +1,11 @@
+import {zar} from '../utils/zar.js'
 import {Option, PaymentOptions} from './AdminAccordion.jsx'
 import {useEffect, useRef, useState} from 'react'
 import {remainingDeposit, requirement} from '../../functions/deposit.js'
 
 import {decimal, hundredths} from '../utils/depositInput.js'
 
-function PaymentDialog({amount, shortcut, combine, submit, close, busy, error}) {
+function PaymentDialog({refund, amount, shortcut, combine, submit, close, busy, error}) {
   const dialog = useRef(null)
   useEffect(() => {
     const node = dialog.current
@@ -12,28 +13,44 @@ function PaymentDialog({amount, shortcut, combine, submit, close, busy, error}) 
     return () => node.close()
   }, [])
   const [today] = useState(() => new Date(Date.now() + 7200000).toISOString().slice(0, 10))
-  return <dialog ref={dialog} aria-label="Confirm payment" onCancel={event => {
+  const title = refund ? 'Record refund' : 'Confirm payment'
+  return <dialog ref={dialog} aria-label={title} onCancel={event => {
     event.preventDefault()
     if (!busy) close()
   }}>
-    <h3>Confirm payment</h3>
+    <h3>{title}</h3>
+    {refund && <p>Up to {zar(refund.totalPaidCents)}. Record money already returned. No bank transfer will be made.</p>}
     {combine && <p>This will also confirm the booking and block the dates.</p>}
     <form onSubmit={async event => {
       event.preventDefault()
       const fields = Object.fromEntries(new FormData(event.currentTarget))
+      if (refund) {
+        if (await submit({type:'refund', revision:refund.revision, ...fields}, 'Refund recorded.')) close()
+        return
+      }
       if (await submit({type: 'payment', ...fields, ...(shortcut ? {shortcut} : {}),
         ...(combine ? {confirmBooking: true} : {})}, combine ? 'Payment recorded. Reservation confirmed.' : 'Payment recorded.')) close()
     }}>
-      <label>Payment amount (ZAR)<input name="amount" inputMode="decimal" readOnly={!!shortcut}
+      <label>{refund ? 'Refund' : 'Payment'} amount (ZAR)<input name="amount" inputMode="decimal" readOnly={!!shortcut}
         defaultValue={decimal(amount)} pattern="[0-9]+([.][0-9]{1,2})?" required /></label>
       <label>Payment method<select name="method"><option>EFT</option><option>Cash</option><option>Card</option><option>Other</option></select></label>
-      <label>Payment reference<input name="reference" required maxLength="250" /></label>
-      <label>Date received<input name="receivedOn" type="date" defaultValue={today} max={today} required /></label>
+      <label>{refund ? 'Transaction reference' : 'Payment reference'}<input name="reference" required maxLength="250" /></label>
+      <label>{refund ? 'Refund date' : 'Date received'}<input name={refund ? 'refundedOn' : 'receivedOn'} type="date" defaultValue={today} max={today} required /></label>
+      {refund && <label>Refund reason<input name="reason" required maxLength={250} /></label>}
       {error && <span role="alert">{error}</span>}
       <div><button disabled={busy}>{busy ? 'Saving…' : 'Confirm'}</button>
         <button type="button" className="secondary" disabled={busy} onClick={close}>Back</button></div>
     </form>
   </dialog>
+}
+
+export function RefundControl({account, submit, busy, error, dirty}) {
+  const [open, setOpen] = useState(false)
+  return <Option title="Record Refund">
+    <p>Available to refund · {zar(account.totalPaidCents)}</p>
+    <button type="button" className="secondary" disabled={dirty} onClick={() => setOpen(true)}>Enter refund details</button>
+    {open && <PaymentDialog refund={account} submit={submit} busy={busy} error={error} close={() => setOpen(false)} />}
+  </Option>
 }
 
 export default function DepositControls({account, setDirty, submit, busy, error, pending, priceVerified, children}) {

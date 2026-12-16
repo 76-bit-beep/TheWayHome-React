@@ -3,7 +3,8 @@ import {Method} from './VatSettings.jsx'
 import Bill from './Bill.jsx'
 import {terms} from '../../functions/pricing.js'
 import {paymentHistory} from '../utils/paymentHistory.js'
-import DepositControls from './DepositControls.jsx'
+import ReconcilePayments from './ReconcilePayments.jsx'
+import DepositControls, {RefundControl} from './DepositControls.jsx'
 import {remainingDeposit, defaultDepositBps} from '../../functions/deposit.js'
 import {useEffect, useRef, useState} from 'react'
 import {finance} from '../utils/adminFinance.js'
@@ -89,15 +90,22 @@ export default function PaymentPanel({booking, priceVerified, notify}) {
         <button disabled={dirty}>Switch to VAT {alternative} · {money(revised.grossCents)}</button>
       </form>
     </Option>}
+    {!pending && account?.totalPaidCents > 0 &&
+      <RefundControl key={account.revision} account={account} submit={submit} busy={busy} error={error} dirty={dirty} />}
     <Option title="Detailed Payment Records">
+      {account?.reconciliation && <p>Reconciled by {account.reconciliation.actorUid}
+        {' · '}{new Date(account.reconciliation.recordedAt).toLocaleString('en-ZA',{timeZone:'Africa/Johannesburg'})}
+        <br />{account.reconciliation.notes}</p>}
       {agreement?.enabled && <p>Base price {money(agreement.baseCents)} · VAT {agreement.method}</p>}
       <button type="button" className="secondary" onClick={reload}>Refresh History</button>
       {!account?.history.length && <p>No recorded transactions.</p>}
       {account && paymentHistory(account).map(entry => <p key={entry.id}>
-        <strong>{entry.label}{entry.reversed && ' (reversed)'}</strong> · {entry.day} · {entry.method || 'Correction'}
+        <strong>{entry.label}{entry.reversed && ' (reversed)'}</strong> · {entry.day || 'Date unknown'} · {entry.method || (entry.reverses ? 'Correction' : 'Method unknown')}
         <br />Recorded{' '}
         {new Date(entry.date).toLocaleString('en-ZA', {timeZone: 'Africa/Johannesburg'})}
-        {' · '}{entry.reference || entry.reason} · {money(entry.amountCents)}
+        {' · '}{entry.reference || 'No reference'} · {money(entry.amountCents)}
+        {entry.reason && <><br />{entry.reason}</>}
+        {entry.type === 'refund' && <><br />Recorded by {entry.actorUid}</>}
       </p>)}
     </Option>
   </>
@@ -109,7 +117,11 @@ export default function PaymentPanel({booking, priceVerified, notify}) {
     <fieldset disabled={busy}>
       {error && !account && <button type="button" onClick={reload}>Retry loading payments</button>}
       {account && <>
-        {!pending && !opened && <p>Historical payment and VAT treatment unknown.</p>}
+        {!pending && !opened && <>
+          <p>Payment status unknown. Historical VAT treatment unknown.</p>
+          {(booking.currency == null || booking.currency === 'ZAR') && !booking.financeRevision &&
+            <ReconcilePayments booking={booking} submit={submit} />}
+        </>}
         {pending && !opened && <form className="agree-price" onSubmit={event => {
           event.preventDefault()
           if (window.confirm('Lock the agreed price at ' + money(proposed?.grossCents ?? Number(price) * 100) + '?')) {
@@ -130,7 +142,7 @@ export default function PaymentPanel({booking, priceVerified, notify}) {
           <button disabled={!priceVerified || (!!original && !proposed)}>Save agreed price</button>
         </form>}
         {opened && <>
-          <Bill snapshot={agreement} account={account} depositMet={due === 0}
+          <Bill snapshot={agreement} account={account} archived={archived} depositMet={due === 0}
             history={pending ? null : paymentHistory(account)} />
           {!archived && !free ? <DepositControls key={account.revision} account={account}
             pending={pending} priceVerified={priceVerified}

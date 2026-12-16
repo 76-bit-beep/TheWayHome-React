@@ -76,3 +76,8 @@
   .payments { padding: 10px; }
   .payments .quick-pay button { width: 100%; margin-right: 0; font-size: 14px; }
 }
+
+.payments .reconciliation { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
+.reconciliation fieldset { display: grid; gap: 8px; }
+.reconciliation legend { font-weight: 600; padding: 8px 0; }
+.reconciliation button { margin-right: 0; }

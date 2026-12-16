@@ -1,11 +1,11 @@
 import {terms} from './pricing.js'
 import {authoritativeQuote} from './pricingStore.js'
 import {defaultDepositBps, requirement, remainingDeposit} from './deposit.js'
-import {createHash} from 'node:crypto'
+import {createHash, randomUUID} from 'node:crypto'
 import {confirm, cancel, manualRequest} from './reservations.js'
 import {FieldValue} from 'firebase-admin/firestore'
 import {isDeepStrictEqual} from 'node:util'
-import {cents, agreedCents, post, requireValid, summarize} from './ledger.js'
+import {cents, historicalAmount, agreedCents, post, requireValid, summarize} from './ledger.js'
 
 function check(condition, message) {
   requireValid(condition, message, 'failed-precondition')
@@ -18,6 +18,40 @@ function validatedDeposit(total, command) {
   check(command.zeroApproved === zeroApproved, 'Explicit zero-deposit approval required')
   check(!zeroApproved || command.reason.trim(), 'An audit reason is required')
   return {...next, zeroApproved}
+}
+
+function referenceDoc(account, reference) {
+  const key = createHash('sha256').update(reference.trim().toLowerCase()).digest('hex')
+  return account.collection('references').doc(key)
+}
+
+function reconcile(tx, snapshot, account, command, audit) {
+  const {operationId, mode, entries, zeroApproved, notes} = command
+  const record = snapshot.data()
+  const total = historicalAmount(command.price)
+  check(record.agreedTotal == null || record.agreedTotal === total / 100, 'Original agreed price mismatch')
+  const deposit = command.deposit === '' ? {} : requirement(total, 'amount', historicalAmount(command.deposit))
+  let received = 0
+  entries.forEach((entry, sequence) => {
+    const id = randomUUID()
+    const amountCents = cents(entry.amount)
+    received += amountCents
+    if (entry.reference) tx.create(referenceDoc(account, entry.reference), {operationId:id, ...audit})
+    tx.create(account.collection('payments').doc(id), {
+      ...audit, historical:true, reconciliationId:operationId, sequence, amountCents,
+      type:mode === 'opening' ? 'opening' : 'payment', depositChange:0,
+      receivedOn:entry.receivedOn || null, method:entry.method || null, reference:entry.reference || null
+    })
+  })
+  const summary = summarize(total, received, 0)
+  tx.create(account, {
+    ...summary, ...deposit, zeroApproved, currency:'ZAR', bookingId:snapshot.id, requestId:null,
+    sourceCreatedAt:snapshot.createTime, revision:operationId, createdBy:audit.actorUid,
+    createdAt:audit.recordedAt, reconciliation:{...audit, mode, notes, operationId}
+  })
+  // Keep the reservation's original price, dates and status intact.
+  tx.update(snapshot.ref, {accountId:account.id, financeRevision:operationId, reconciledTotalCents:total})
+  return {accountId:account.id, ...summary}
 }
 
 // One immutable command receipt per UUID, including the original response for retries.
@@ -83,10 +117,19 @@ export function execute(db, command, actorUid) {
     }
 
     const payments = account.collection('payments')
+    if (type === 'reconcile') {
+      check(!request && ['confirmed','cancelled'].includes(record.status) &&
+        (record.currency == null || record.currency === 'ZAR'), 'Historical ZAR reservation required')
+      check(!current && !record.accountId && !record.financeRevision, 'Account already exists')
+      check((await tx.get(payments.limit(1))).empty, 'Existing payment history needs review')
+      return finish(reconcile(tx, snapshot, account, command, audit))
+    }
     if (type === 'inspect' || type === 'overview') {
       if (!current) return {paymentStatus: request ? 'unpaid' : 'unknown', history: []}
       const view = {
         ...summarize(current.agreedTotalCents, current.totalPaidCents, current.depositCents),
+        totalRefundedCents: current.totalRefundedCents ?? 0,
+        totalReceivedCents: current.totalPaidCents + (current.totalRefundedCents ?? 0),
         requiredDepositCents: current.requiredDepositCents ?? null,
         depositBps: current.depositBps ?? null, zeroApproved: current.zeroApproved === true,
         agreement: current.agreement ?? null,
@@ -95,18 +138,23 @@ export function execute(db, command, actorUid) {
       if (type === 'overview') return view
       const history = (await tx.get(payments.orderBy('recordedAt'))).docs.map(doc => {
         const {amountCents, reference, receivedOn, method, reason, recordedAt} = doc.data()
-        const {reverses, depositChange, summary} = doc.data()
-        return {id: doc.id, reverses: reverses ?? null, depositChange: depositChange ?? 0,
+        const {type, historical, sequence, refundedOn, actorUid, reverses, depositChange, summary} = doc.data()
+        return {id:doc.id, type, historical:!!historical, sequence:sequence ?? 0,
+          refundedOn:refundedOn ?? null, actorUid:actorUid ?? null, reverses: reverses ?? null, depositChange: depositChange ?? 0,
           settled: summary?.outstandingCents === 0, amountCents, reference, receivedOn, method, reason, date: recordedAt.toDate().toISOString()}
       })
-      return {...view, history}
+      const reconciliation = current.reconciliation
+      return {...view, history, reconciliation:reconciliation ? {...reconciliation,
+        recordedAt:reconciliation.recordedAt.toDate().toISOString()} : null}
     }
     if (type === 'cancel') {
       check(!request, 'Select a confirmed reservation')
       return finish(await cancel(tx, db, snapshot, account, current, audit))
     }
     check(request ? record.status === 'pending' && !record.bookingId
-      : record.status === 'confirmed' && record.currency === 'ZAR', 'Reservation no longer active')
+      : (record.status === 'confirmed' || (type === 'refund' && record.status === 'cancelled'))
+        && (record.currency === 'ZAR' || (record.currency == null && current?.reconciliation)),
+    'Reservation no longer active')
     if (type === 'decline') {
       check(request && !current?.totalPaidCents, 'Resolve recorded payments before declining')
       tx.update(sourceRef, {status: 'declined', declinedAt: audit.recordedAt, declinedBy: actorUid})
@@ -150,7 +198,7 @@ export function execute(db, command, actorUid) {
     let summary
     if (type === 'open') {
       check(!current, 'Account already exists')
-      check(request || (record.source === 'manual' && record.agreedTotal === command.agreedTotal),
+      check(request || (record.source === 'manual' && command.agreedTotal === 0 && record.agreedTotal === 0),
         'Agreed price mismatch')
       const original = request && record.quotation
       const agreement = original ? terms(command.agreedTotal, original, original.version, command.method) : null
@@ -167,14 +215,16 @@ export function execute(db, command, actorUid) {
     } else {
       check(current, 'Missing account')
       let original, referenceMarker
-      if (type === 'payment') {
+      if (type === 'payment' || type === 'refund') {
+        if (type === 'refund') {
+          check(!request && (current.revision ?? null) === command.revision, 'Account changed. Refresh first.')
+        }
         if (command.shortcut) {
           const due = command.shortcut === 'full' ? current.outstandingCents : remainingDeposit(current)
           check(due === cents(command.amount), 'Amount changed. Refresh before recording payment.')
         }
         // Distinct operation UUIDs from two tabs can describe the same receipt.
-        const key = createHash('sha256').update(command.reference.trim().toLowerCase()).digest('hex')
-        const marker = account.collection('references').doc(key)
+        const marker = referenceDoc(account, command.reference)
         check(!(await tx.get(marker)).exists, 'Payment reference already recorded for this stay')
         referenceMarker = marker
       } else {
@@ -185,7 +235,7 @@ export function execute(db, command, actorUid) {
       }
       const entry = post(current, command, original)
       summary = entry.summary
-      check(request || summary.totalPaidCents > 0, 'Cannot reverse the last payment on a confirmed stay')
+      check(request || type === 'refund' || summary.totalPaidCents > 0, 'Cannot reverse the last payment on a confirmed stay')
       // Availability reads must precede all payment writes in this transaction.
       if (command.confirmBooking) {
         const confirmed = await confirm(tx, db, snapshot, account, {...current, ...summary}, command, audit)

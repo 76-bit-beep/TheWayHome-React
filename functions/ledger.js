@@ -40,6 +40,47 @@ const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 export const validId = id => typeof id === 'string' && uuid.test(id)
 const validText = value => typeof value === 'string' && value.trim().length && value.length <= 250
 
+function receiptDate(date) {
+  requireValid(typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
+    && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().startsWith(date)
+    && date <= new Date(Date.now() + 7200000).toISOString().slice(0, 10),
+  'Invalid receipt date')
+}
+
+export function historicalAmount(value) {
+  return typeof value === 'string' && /^0(?:\.0{1,2})?$/.test(value) ? 0 : cents(value)
+}
+
+function validateHistory(data) {
+  const {price, deposit, mode, entries, notes, zeroApproved, complimentary} = data
+  const total = historicalAmount(price)
+  const due = deposit === '' ? null : historicalAmount(deposit)
+  requireValid(data.source === 'bookings' && validText(notes) && (due == null || due <= total)
+    && zeroApproved === (total > 0 && due === 0) && complimentary === (total === 0),
+  'Check original terms, notes and approvals')
+  requireValid(Array.isArray(entries) && (
+    (mode === 'unpaid' && !entries.length) || (mode === 'opening' && entries.length === 1) ||
+    (mode === 'payments' && entries.length > 0 && entries.length <= 200)), 'Invalid historical entries')
+  const seen = new Set()
+  let received = 0
+  for (const entry of entries) {
+    requireValid(entry && typeof entry === 'object' &&
+      Object.keys(entry).every(key => ['amount','receivedOn','method','reference'].includes(key)),
+    'Invalid historical payment')
+    received += cents(entry.amount)
+    requireValid(received <= total, 'Historical receipts exceed the agreed price')
+    for (const field of ['reference','method']) {
+      requireValid(entry[field] === '' || validText(entry[field]), 'Invalid historical payment details')
+    }
+    if (entry.receivedOn !== '') receiptDate(entry.receivedOn)
+    if (entry.reference) {
+      const key = entry.reference.trim().toLowerCase()
+      requireValid(!seen.has(key), 'Duplicate historical reference')
+      seen.add(key)
+    }
+  }
+}
+
 export function validate(data) {
   requireValid(data && typeof data === 'object' && !Array.isArray(data), 'Expected an operation')
   const {source, sourceId, operationId, type} = data
@@ -79,6 +120,16 @@ export function validate(data) {
   } else if (type === 'open') {
     fields.push('agreedTotal','method')
     agreedCents(data.agreedTotal)
+  } else if (type === 'reconcile') {
+    fields.push('price','deposit','mode','entries','notes','zeroApproved','complimentary')
+    validateHistory(data)
+  } else if (type === 'refund') {
+    fields.push('amount','reference','method','refundedOn','reason','revision')
+    requireValid(source === 'bookings' && validText(data.reason) && validText(data.reference)
+      && validText(data.method) && (data.revision === null || validId(data.revision)),
+    'Refund requires a booking, reason, reference, method and revision')
+    cents(data.amount)
+    receiptDate(data.refundedOn)
   } else if (type === 'payment') {
     if (data.confirmBooking !== undefined) {
       fields.push('confirmBooking')
@@ -89,11 +140,7 @@ export function validate(data) {
     requireValid(data.shortcut === undefined || ['deposit', 'full'].includes(data.shortcut), 'Invalid shortcut')
     cents(data.amount)
     requireValid(validText(data.reference) && validText(data.method), 'Method and reference required')
-    const date = data.receivedOn
-    requireValid(typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)
-      && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().startsWith(date)
-      && date <= new Date(Date.now() + 7200000).toISOString().slice(0, 10),
-    'Invalid receipt date')
+    receiptDate(data.receivedOn)
   } else {
     fields.push('reverses', 'reason')
     requireValid(type === 'reversal' && validId(data.reverses) && validText(data.reason),
@@ -108,11 +155,16 @@ export function post(account, operation, original) {
   requireValid(account.currency === 'ZAR' && prior.paymentStatus === account.paymentStatus
     && prior.outstandingCents === account.outstandingCents, 'Inconsistent account', 'failed-precondition')
   let amountCents, depositChange
-  if (operation.type === 'reversal') {
+  if (operation.type === 'refund') {
+    amountCents = -cents(operation.amount)
+    requireValid(-amountCents <= totalPaidCents, 'Refund exceeds net receipts', 'failed-precondition')
+    // Reduce the retained deposit only once the remaining receipts fall below it.
+    depositChange = Math.min(0, totalPaidCents + amountCents - depositCents)
+  } else if (operation.type === 'reversal') {
     requireValid(original?.type === 'payment' && Number.isSafeInteger(original.amountCents)
       && original.amountCents > 0, 'Original payment required', 'failed-precondition')
     amountCents = -original.amountCents
-    depositChange = -original.depositChange
+    depositChange = Math.min(totalPaidCents + amountCents, Math.max(0, depositCents - original.depositChange)) - depositCents
   } else {
     requireValid(operation.type === 'payment', 'Expected payment')
     amountCents = cents(operation.amount)
@@ -123,5 +175,9 @@ export function post(account, operation, original) {
       ? Math.min(amountCents, available) : 0
   }
   const summary = summarize(agreedTotalCents, totalPaidCents + amountCents, depositCents + depositChange)
+  // totalPaidCents remains the amount credited against the agreement (net of refunds).
+  const refunded = (account.totalRefundedCents ?? 0) + (operation.type === 'refund' ? -amountCents : 0)
+  requireValid(Number.isSafeInteger(refunded + summary.totalPaidCents) && refunded >= 0, 'Invalid refund total')
+  if (refunded) summary.totalRefundedCents = refunded
   return {summary, amountCents, depositChange}
 }
