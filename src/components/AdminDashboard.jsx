@@ -225,6 +225,8 @@ function PriceAdjustment({original, agreed, basis}) {
 
 function AdminDashboard() {
   const [defaultBps,setDefaultBps]=useState(null)
+  const [businessError,setBusinessError]=useState(false)
+  const [businessAttempt,retryBusiness]=useState(0)
   const [balances, setBalances] = useState({})
   const [vatDirty, setVatDirty] = useState(false)
   const [notice, setNotice] = useState('')
@@ -371,7 +373,8 @@ function AdminDashboard() {
       snapshot => {
         setCurrentSettings(snapshot.metadata.fromCache ? null :
           snapshot.exists() ? snapshot.data() : null)
-        setPricingError('settings', '')
+        setPricingError('settings', !snapshot.metadata.fromCache && !snapshot.exists()
+          ? 'Save the nightly rate under Advanced Options → Price Management → Standard Pricing before booking.' : '')
       },
       () => {
         setCurrentSettings(null)
@@ -616,6 +619,13 @@ const handleDeleteReservation = async (booking) => {
           {outstanding.includes(null) && ' · Some histories unknown'}
         </strong>}
       </div>
+      {financeEnabled && (pricingErrors.settings || pricingErrors.seasons) && <p role="alert">
+        {pricingErrors.settings || pricingErrors.seasons}
+      </p>}
+      {financeEnabled && !defaultBps && (businessError ? <p role="alert">
+        Unable to load deposit defaults. Check your connection or sign in again.{' '}
+        <button type="button" onClick={()=>{setBusinessError(false); retryBusiness(n=>n+1)}}>Retry business settings</button>
+      </p> : <p role="status">Loading booking preferences…</p>)}
       {financeEnabled && vatDirty && <p role="alert">
         Unsaved VAT changes. Save or discard them under Advanced Options → Price Management → VAT Settings before creating a manual request.
       </p>}
@@ -1301,7 +1311,7 @@ const handleDeleteReservation = async (booking) => {
       {financeEnabled && (
         <details className="admin-archive" style={styles.card}>
           <summary>Cancelled Reservations</summary>
-          {!bookings.some(b => b.status === 'cancelled') && <p>No cancelled reservations.</p>}
+          {!loading && !error && !bookings.some(b => b.status === 'cancelled') && <p>No cancelled reservations.</p>}
           {bookings.filter(b => b.status === 'cancelled').map(booking =>
             <BookingRow key={booking.id} booking={booking}
               expanded={expandedBooking === 'cancelled-' + booking.id}
@@ -1329,7 +1339,7 @@ const handleDeleteReservation = async (booking) => {
             <PricingManagement vatDirty={vatDirty} setVatDirty={setVatDirty} />
           </div>
         </section>
-        {financeEnabled && <BusinessSettings onLoad={setDefaultBps} />}
+        {financeEnabled && <BusinessSettings key={businessAttempt} onLoad={setDefaultBps} onError={setBusinessError} />}
       </details>
       <footer className="admin-figtree">
         <img src={import.meta.env.BASE_URL + 'images/figtree/figtreelogo-128w.webp'} width="48" height="48" alt="" />

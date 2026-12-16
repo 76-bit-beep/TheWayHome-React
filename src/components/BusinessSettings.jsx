@@ -10,7 +10,7 @@ const groups = {
   'Booking and Invoice Preferences':{depositBps:'Default required deposit (%)',days:'Balance due days before check-in',prefix:'Invoice prefix',copy:'Business email copy address'}
 }
 
-export default function BusinessSettings({onLoad}) {
+export default function BusinessSettings({onLoad,onError}) {
   const [open,setOpen]=useState(false)
   const [config,setConfig]=useState(null)
   const [busy,setBusy]=useState(false)
@@ -20,11 +20,12 @@ export default function BusinessSettings({onLoad}) {
     finance({type:'business'}).then(data=>{
       if(active) {
         setConfig({...data,values:{...data.values,depositBps:decimal(data.values.depositBps)}})
+        onError(false)
         onLoad(data.values.depositBps)
       }
-    }).catch(error=>{if(active)setMessage(error.message)})
+    }).catch(error=>{if(active){setMessage(error.message); onError(true)}})
     return ()=>{active=false}
-  },[onLoad])
+  },[onLoad,onError])
   async function save(event) {
     event.preventDefault()
     const {values,version}=config

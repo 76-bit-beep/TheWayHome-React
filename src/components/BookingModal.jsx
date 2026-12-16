@@ -93,10 +93,12 @@ function BookingModal({isOpen, onClose}) {
           setPreview(false)
           setError('Pricing has changed. Please review the updated price before submitting.')
         }
-      } catch {
+      } catch (err) {
         if (active && current === generation) {
           setPreview(false)
-          setPricingError('Unable to verify current pricing. Please reopen the form to retry.')
+          setPricingError(err.code === 'pricing/missing'
+            ? 'The nightly rate has not been set. Please ask the owner to set up pricing before requesting a stay.'
+            : 'Unable to verify current pricing. Please reopen the form to retry.')
         }
       } finally {
         if (active && current === generation) setPricingLoading(false)
@@ -397,6 +399,10 @@ if (
       setPreview(false)
       if (err.message?.includes('Pricing changed')) {
         setError('Pricing has changed. Review the revised quotation before submitting again.')
+        return
+      }
+      if (err.message?.includes('Dates no longer available')) {
+        setError('These dates are no longer available. Please choose another stay.')
         return
       }
       console.error('Booking request failed:', err)

@@ -37,6 +37,9 @@ export async function loadPricing(database = db, setup = false) {
     id: item.id
   }))
 
+  if (!settings) {
+    throw Object.assign(new Error('Standard pricing has not been saved.'), {code:'pricing/missing'})
+  }
   validateRates(settings, seasons)
   if (!financeEnabled && settings.vat?.enabled) throw Error('VAT processing is restricted to local testing.')
   return { settings, seasons }

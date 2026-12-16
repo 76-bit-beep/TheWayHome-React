@@ -65,6 +65,7 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
 
   const [pricing, setPricing] = useState(null)
   const [pricingError, setPricingError] = useState('')
+  const [pricingAttempt, retryPricing] = useState(0)
 
   useEffect(() => {
     let active = true
@@ -73,14 +74,24 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
       .then(result => {
         if (active) {setPricing(result); setPricingError('')}
       })
-      .catch(() => {
-        if (active) setPricingError('Unable to load current pricing.')
+      .catch(err => {
+        if (!active) return
+        setPricing(null)
+        if (err.code === 'pricing/missing') {
+          setPricingError('No standard rate saved. Open Advanced Options → Price Management → Standard Pricing and save the nightly rate.')
+        } else if (err.code === 'permission-denied') {
+          setPricingError('Pricing access was denied. Sign in again or check the database permissions.')
+        } else if (err.message === 'Invalid pricing configuration') {
+          setPricingError('Check the saved standard and seasonal rates under Advanced Options → Price Management.')
+        } else {
+          setPricingError('Pricing could not be retrieved. Check your connection and retry.')
+        }
       })
 
     return () => {
       active = false
     }
-  }, [pricingVersion])
+  }, [pricingVersion, pricingAttempt])
 
   let quote = null
   let quoteError = ''
@@ -389,7 +400,8 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
             </p>
           )}
 
-          {quote && <>
+          {pricingError && <button type="button" onClick={() => {setPricingError(''); retryPricing(n => n + 1)}}>Retry pricing</button>}
+          {quote && !pricingError && <>
             <Bill snapshot={agreement && {...agreement, ...deposit}} deposit={financeEnabled && !!deposit} />
             {financeEnabled && !deposit && <p role="alert">Check the agreed price and deposit under adjustments.</p>}
             {financeEnabled && !vat?.enabled && <small>VAT disabled in saved pricing</small>}
