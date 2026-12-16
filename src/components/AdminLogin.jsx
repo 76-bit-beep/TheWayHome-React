@@ -8,7 +8,7 @@ import {
 import {auth} from '../firebaseAuth.js'
 const AdminDashboard = lazy(() => import('./AdminDashboard.jsx'))
 
-const ADMIN_UID = 'qCMUIllRSgRmTucv7Tlqz5PJ3gl2'
+const ADMIN_UIDS = ['qCMUIllRSgRmTucv7Tlqz5PJ3gl2', 'Nbzy0E5IpcaOlyX2W1deFSowOD93']
 
 function AdminLogin() {
   const [email, setEmail] = useState('')
@@ -23,7 +23,7 @@ function AdminLogin() {
     const unsubscribe = onAuthStateChanged(
       auth,
       (currentUser) => {
-        if (currentUser?.uid === ADMIN_UID) {
+        if (ADMIN_UIDS.includes(currentUser?.uid)) {
           setUser(currentUser)
         } else {
           setUser(null)
@@ -56,7 +56,7 @@ function AdminLogin() {
       )
 
       // Only the registered administrator can enter
-      if (result.user.uid !== ADMIN_UID) {
+      if (!ADMIN_UIDS.includes(result.user.uid)) {
         await signOut(auth)
         setError('Administrator access required.')
         return

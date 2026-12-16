@@ -25,7 +25,7 @@ export function authorize(auth, runtime) {
 function administrator(auth) {
   requireValid(auth?.uid, 'Authentication required', 'unauthenticated')
   // Same administrator as firestore.rules. Identity comes from callable token verification.
-  requireValid(auth.uid === 'qCMUIllRSgRmTucv7Tlqz5PJ3gl2', 'Administrator required', 'permission-denied')
+  requireValid(['qCMUIllRSgRmTucv7Tlqz5PJ3gl2', 'Nbzy0E5IpcaOlyX2W1deFSowOD93'].includes(auth.uid), 'Administrator required', 'permission-denied')
 }
 
 const hostedProject = 'thewayhome-f20bd'

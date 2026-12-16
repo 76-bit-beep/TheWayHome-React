@@ -10,7 +10,7 @@ service cloud.firestore {
 
     function isAdmin() {
       return request.auth != null
-        && request.auth.uid == 'qCMUIllRSgRmTucv7Tlqz5PJ3gl2';
+        && request.auth.uid in ['qCMUIllRSgRmTucv7Tlqz5PJ3gl2', 'Nbzy0E5IpcaOlyX2W1deFSowOD93'];
     }
 
     // =====================================================

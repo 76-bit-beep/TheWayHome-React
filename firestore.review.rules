@@ -4,7 +4,7 @@ service cloud.firestore {
     function review() { return database == 'owner-review'; }
     function owner() {
       return review() && request.auth != null
-        && request.auth.uid == 'qCMUIllRSgRmTucv7Tlqz5PJ3gl2'
+        && request.auth.uid in ['qCMUIllRSgRmTucv7Tlqz5PJ3gl2', 'Nbzy0E5IpcaOlyX2W1deFSowOD93']
         && request.auth.token.firebase.sign_in_provider == 'password';
     }
     match /pricingSettings/default { allow get: if review(); }
