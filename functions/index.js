@@ -1,3 +1,4 @@
+import {emailAction} from './delivery.js'
 import {documents,generate} from './documents.js'
 import {submitRequest, changePricing} from './pricingStore.js'
 import {initializeApp} from 'firebase-admin/app'
@@ -29,6 +30,7 @@ export const financialOperation = onCall(async ({auth, data}) => {
     database ??= getFirestore(initializeApp({projectId}))
     if (data.type === 'request') return await submitRequest(database, data)
     authorize(auth, env)
+    if (['retryEmail','resendEmail'].includes(data.type)) return await emailAction(database,data,auth.uid)
     if (['readVat','vat','standard','period','removePeriod'].includes(data.type)) {
       return await changePricing(database, data, auth.uid)
     }

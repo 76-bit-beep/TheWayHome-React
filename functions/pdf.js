@@ -1,8 +1,8 @@
 import {PDFDocument,StandardFonts,rgb,PageSizes} from 'pdf-lib'
+import {longDate,money} from './format.js'
 import {paymentHistory} from './paymentHistory.js'
 
 const ink = rgb(.12,.23,.23), moss = rgb(.26,.36,.29), clay = rgb(.60,.31,.19)
-const money = cents => (cents<0?'-':'')+'R'+(Math.abs(cents)/100).toFixed(2)
 export async function renderPdf(data) {
   const {business:b,customer:c,agreement:a,reference,issued,deadline} = data
   const pdf = await PDFDocument.create()
@@ -20,7 +20,7 @@ export async function renderPdf(data) {
     page.drawRectangle({x:0,y:767,width:596,height:75,color:moss})
     draw(data.stage==='paid'?'Paid statement':'Deposit confirmation',42,797,23,title,rgb(1,.97,.90))
     draw(reference,365,809,11,bold,rgb(1,.97,.90))
-    draw('Issued '+issued+'   /   v'+data.version,365,788,10,regular,rgb(1,.97,.90))
+    draw('Issued '+longDate(issued)+'   /   v'+data.version,365,788,10,regular,rgb(1,.97,.90))
     draw('Payment record   /   Not a tax invoice',42,32,9,regular,moss)
     draw('Page '+pdf.getPageCount(),505,32,9,bold,moss)
     y=739
@@ -63,7 +63,7 @@ export async function renderPdf(data) {
   if(c.vat) line('Customer VAT number '+c.vat)
   heading('THE COTTAGE')
   const nights=(Date.parse(data.checkOut)-Date.parse(data.checkIn))/86400000
-  line(data.checkIn+' to '+data.checkOut+'    /    '+nights+' nights    /    '+data.guests+' guests')
+  line(longDate(data.checkIn)+' to '+longDate(data.checkOut)+'    /    '+nights+' nights    /    '+data.guests+' guests')
   if(a?.enabled) {
     line('Accommodation excluding VAT',a.netCents)
     line('VAT '+a.bps/100+'% ('+a.method+' pricing)',a.vatCents)
@@ -73,7 +73,7 @@ export async function renderPdf(data) {
   heading('PAYMENT HISTORY')
   for(const entry of paymentHistory(data)) {
     if(y<95) { next(); heading('PAYMENT HISTORY CONTINUED') }
-    line([entry.day,entry.label,entry.method,entry.reference].filter(Boolean).join('   /   '),
+    line([longDate(entry.day),entry.label,entry.method,entry.reference].filter(Boolean).join('   /   '),
       entry.amountCents,regular,10,entry.amountCents<0 ? clay : ink)
   }
   room(130)
@@ -82,7 +82,7 @@ export async function renderPdf(data) {
   if(data.totalRefundedCents) line('Refunds',-data.totalRefundedCents)
   line('Outstanding balance',data.outstandingCents,bold,13,moss)
   if(data.outstandingCents) {
-    line('Balance due '+deadline+'    /    Payment reference '+reference,null,bold)
+    line('Balance due '+longDate(deadline)+'    /    Payment reference '+reference,null,bold)
     if(b.bank) {
       heading('BANKING DETAILS')
       line(b.bank+'   /   '+b.holder)

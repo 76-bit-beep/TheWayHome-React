@@ -1,3 +1,4 @@
+import {attachment,enqueue,ready,processEmail,status as emailStatus} from './delivery.js'
 import {createHash} from 'node:crypto'
 import {Buffer} from 'node:buffer'
 import {FieldValue} from 'firebase-admin/firestore'
@@ -32,11 +33,19 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
   const stage = paid ? 'paid' : 'deposit'
   const {checkIn,checkOut,guests} = stay
   const {agreedTotalCents,totalPaidCents,outstandingCents} = current
+  const delivery={eventId:reference+'-'+stage+'-v'+version,to:customer.email,bcc:paid ? business.copy : null}
+  // Earlier versions may predate the delivery queue.
+  let finalEmailEvent=current.finalEmailEvent
+  if(paid && !confirming && current.documentVersion && !finalEmailEvent) {
+    const earlier=await tx.get(db.collection('documentJobs').where('reference','==',reference))
+    finalEmailEvent=earlier.docs.find(d=>d.data().stage==='paid')?.data().delivery.eventId
+  }
+  enqueue(tx,db,account,{...current,finalEmailEvent},operationId,delivery,paid)
   tx.create(jobRef(db,operationId),{...audit,version,stage,reference,accountId:account.id,
     business,customer,checkIn,checkOut,guests,deadline:due,agreement:current.agreement ?? null,
     registration:current.registration || '',requiredDepositCents:current.requiredDepositCents ?? null,
     agreedTotalCents,totalPaidCents,outstandingCents,totalRefundedCents:current.totalRefundedCents ?? 0,
-    delivery:{eventId:reference+'-'+stage+'-v'+version,to:customer.email,bcc:paid ? business.copy : null}})
+    delivery})
   tx.update(account,{documentVersion:version})
 }
 
@@ -44,7 +53,9 @@ export async function generate(db,id,render = renderPdf) {
   const job = jobRef(db,id)
   const target = documentRef(db,id)
   const snapshot = (await job.get()).data()
-  if (!snapshot || (await target.get()).exists) return
+  if (!snapshot) return
+  const event=snapshot.delivery.eventId
+  if((await target.get()).exists) return processEmail(db,event)
   try {
     const ledger = db.collection('bookingAccounts').doc(snapshot.accountId).collection('payments')
     const records = await ledger.where('recordedAt','<=',snapshot.recordedAt).orderBy('recordedAt').get()
@@ -59,6 +70,7 @@ export async function generate(db,id,render = renderPdf) {
     const bytes = Buffer.from(await render({...snapshot,issued,history}))
     await db.runTransaction(async tx => {
       if ((await tx.get(target)).exists) return
+      await ready(tx,db,event)
       let chunks = 0
       for (let offset=0;offset<bytes.length;offset+=500000) {
         tx.create(target.collection('parts').doc(String(chunks++)),{bytes:bytes.subarray(offset,offset+500000)})
@@ -69,6 +81,8 @@ export async function generate(db,id,render = renderPdf) {
     await db.collection('documentFailures').doc(id).set({failedAt:FieldValue.serverTimestamp()})
     throw Error('PDF generation failed')
   }
+  // Email failures cannot change the issued document or ledger.
+  await processEmail(db,event).catch(()=>{})
 }
 
 async function list(db) {
@@ -77,7 +91,7 @@ async function list(db) {
     const {reference,version,stage,recordedAt} = doc.data()
     const issued = (await documentRef(db,doc.id).get()).data()
     const status = issued ? 'Ready' : (await db.doc('documentFailures/'+doc.id).get()).exists ? 'Failed' : 'Pending'
-    return {id:doc.id,reference,version,stage,status,date:today(recordedAt.toMillis()),hash:issued?.hash ?? ''}
+    return {id:doc.id,reference,version,stage,status,email:await emailStatus(db,doc.data().delivery.eventId),date:today(recordedAt.toMillis()),hash:issued?.hash ?? ''}
   }))
   return Promise.all(refs.docs.map(async doc => {
     const {accountId,bookingId} = doc.data()
@@ -121,8 +135,6 @@ export async function documents(db,command,actorUid) {
   const target = documentRef(db,id)
   const issued = (await target.get()).data()
   requireValid(issued,'Document unavailable')
-  const parts = await db.getAll(...Array.from({length:issued.chunks},(_,i)=>target.collection('parts').doc(String(i))))
-  const bytes = Buffer.concat(parts.map(doc=>doc.data().bytes))
-  requireValid(hash(bytes)===issued.hash,'Document integrity check failed')
+  const bytes = await attachment(db,target,issued)
   return {pdf:bytes.toString('base64')}
 }

@@ -1,3 +1,4 @@
+import {processEmail,emailAction,status} from '../functions/delivery.js'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
@@ -55,11 +56,14 @@ test('Rendering failure preserves confirmation, retry freezes the original ledge
   const {bookingId}=await execute(db,{...request,...payment,amount:'200',operationId:id,reference:'deposit',confirmBooking:true},actor)
   await assert.rejects(generate(db,id,()=>{throw Error('render')}),/generation failed/)
   assert.equal((await db.doc('bookings/'+bookingId).get()).data().status,'confirmed')
+  const event=(await db.doc('documentJobs/'+id).get()).data().delivery.eventId
+  assert.equal((await status(db,event)).state,'awaiting')
   const final=randomUUID()
   await execute(db,{source:'bookings',sourceId:bookingId,...payment,amount:'600',operationId:final,reference:'balance'},actor)
   let count
   await generate(db,id,data=>{count=data.history.length;return renderPdf(data)})
   assert.equal(count,1)
+  assert.equal((await status(db,event)).state,'review')
   await generate(db,final)
   const issued=async key=>(await db.doc('issuedDocuments/'+key).get()).data()
   const first=await issued(id)
@@ -69,4 +73,45 @@ test('Rendering failure preserves confirmation, retry freezes the original ledge
   assert.equal(first.reference,(await issued(final)).reference)
   await documents(db,{type:'retryPdf',id,operationId:randomUUID()},actor)
   assert.equal((await issued(id)).hash,first.hash)
+  const key=(await issued(final)).delivery.eventId
+  const ref=db.doc('emailQueue/'+key)
+  assert.equal((await status(db,key)).state,'captured')
+  // Simulate fresh jobs at the worker boundary, without any SMTP connection.
+  await ref.update({state:'queued'})
+  let sends=0
+  const reject=async()=>{sends++;return {state:'failed'}}
+  await Promise.all([processEmail(db,key,reject),processEmail(db,key,reject)])
+  assert.equal(sends,1)
+  const failed=await status(db,key)
+  assert.equal(failed.state,'failed')
+  await emailAction(db,{type:'retryEmail',id:final,operationId:randomUUID(),reason:'Verified new mailbox',
+    recipient:'changed@example.test',confirmed:true,revision:failed.revision},actor)
+  assert.equal((await status(db,key)).to,'changed@example.test')
+  assert.equal((await issued(final)).delivery.to,'sample@example.test')
+  await ref.update({state:'queued'})
+  await processEmail(db,key,async()=>{throw Error('connection lost')})
+  const uncertain=await status(db,key)
+  assert.equal(uncertain.state,'uncertain')
+  await processEmail(db,key,reject)
+  assert.equal(sends,1)
+  await assert.rejects(emailAction(db,{type:'retryEmail',id:final,operationId:randomUUID(),
+    reason:'',revision:uncertain.revision},actor))
+  const reversal=randomUUID()
+  const confirmed={source:'bookings',sourceId:bookingId}
+  await execute(db,{...confirmed,type:'reversal',operationId:reversal,reverses:final,reason:'Error'},actor)
+  const settlement=randomUUID()
+  await execute(db,{...confirmed,...payment,amount:'600',operationId:settlement,reference:'corrected'},actor)
+  await generate(db,settlement)
+  assert.equal((await status(db,(await issued(settlement)).delivery.eventId)).state,'review')
+  const before=(await db.collection('emailQueue').get()).size
+  await execute(db,{...confirmed,operationId:randomUUID(),type:'cancel'},actor)
+  const free=randomUUID()
+  const stay=(await db.doc('bookingRequests/'+sourceId).get()).data()
+  await execute(db,{...request,sourceId:free,type:'manual',operationId:free,version,guestName:'Free guest',
+    phone:'',notes:'',email:'free@example.test',guests:2,checkIn:stay.checkIn,checkOut:stay.checkOut,
+    agreedTotal:0,originalQuotedTotal:800,complimentary:true,unit:'percentage',value:0,zeroApproved:false,reason:''},actor)
+  const approval=randomUUID()
+  await execute(db,{...request,sourceId:free,type:'confirm',operationId:approval,complimentary:true},actor)
+  await generate(db,approval)
+  assert.equal((await db.collection('emailQueue').get()).size,before)
 })

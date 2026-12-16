@@ -576,7 +576,7 @@ test('Refunds are immutable, capped, concurrent-safe and independent of cancella
 test('Private business settings, frozen terms and atomic invoice lifecycle',async t=>{
   const {db} = await historicalFixtures(t)
   const op = (type,data={})=>({type,operationId:randomUUID(),...data})
-  for (const type of ['business','saveBusiness','invoices','getPdf','retryPdf']) {
+  for (const type of ['business','saveBusiness','invoices','getPdf','retryPdf','retryEmail','resendEmail']) {
     await assert.rejects(call(op(type),'other'),/PERMISSION_DENIED/)
     await assert.rejects(call(op(type),null),/UNAUTHENTICATED/)
   }
@@ -620,7 +620,26 @@ test('Private business settings, frozen terms and atomic invoice lifecycle',asyn
   assert.deepEqual(row.documents.map(d=>d.stage),['deposit'])
   assert.deepEqual(rows.find(r=>r!==row).documents.map(d=>d.stage),['paid'])
   const id = row.documents[0].id
-  for(const path of ['privateBusiness/settings','invoiceCounters/'+row.reference.split('-')[1],
+  const email = row.documents[0].email
+  assert.equal(email.state,'captured')
+  assert.equal(email.history.length,1)
+  assert.equal(email.bcc,null)
+  const upfront = rows.find(r=>r!==row).documents[0].email
+  assert.equal(upfront.bcc,values.copy)
+  assert.equal(upfront.state,'captured')
+  const resend={id,revision:email.revision,confirmed:true,reason:'Guest requested another copy'}
+  for(const patch of [{confirmed:false},{reason:''},{recipient:'x@example.test\r\nBcc: rogue@example.test'},
+    {attachment:'other'},{bcc:'rogue@example.test'}])
+    await assert.rejects(call(op('resendEmail',{...resend,...patch})),/INVALID_ARGUMENT/)
+  await assert.rejects(call(op('retryEmail',resend)),/INVALID_ARGUMENT/)
+  const results=await Promise.allSettled([1,2].map(()=>call(op('resendEmail',resend))))
+  assert.equal(results.filter(r=>r.status==='fulfilled').length,1)
+  const refreshed=async()=> (await list()).find(r=>r.reference===row.reference)
+  const audit=(await refreshed()).documents[0].email.history
+  assert.equal(audit.length,2)
+  assert.equal(audit[0].actor,uid)
+  assert.equal(audit[0].reason,resend.reason)
+  for(const path of ['emailQueue/'+row.reference+'-deposit-v1','privateBusiness/settings','invoiceCounters/'+row.reference.split('-')[1],
     'invoices/'+row.reference,'documentJobs/'+id,'issuedDocuments/'+id,'issuedDocuments/'+id+'/parts/0']) {
     await assertFails(getDoc(doc(db,path)))
     await assertFails(setDoc(doc(db,path),{}))
@@ -632,15 +651,23 @@ test('Private business settings, frozen terms and atomic invoice lifecycle',asyn
   await call(op('retryPdf',{id}))
   const pay = amount=>call({...payment(amount),source:'bookings',sourceId:booked.bookingId})
   await pay('100')
+  assert.equal((await refreshed()).documents[0].email.history.length,2)
   assert.equal((await list()).find(r=>r.reference===row.reference).documents.length,1)
   await pay('460')
   const paid = (await list()).find(r=>r.reference===row.reference)
   assert.equal(paid.balance,0)
+  assert.equal(paid.documents[1].email.state,'captured')
+  assert.equal(paid.documents[1].email.bcc,values.copy)
   assert.deepEqual(paid.documents.map(d=>d.stage),['deposit','paid'])
   assert.ok(paid.documents.every(d=>d.status==='Ready' && d.hash.length===64))
   await call(refund(booked.bookingId,(await inspectBooking(booked.bookingId)).revision,'100'))
   assert.equal(await pdf(),original)
   assert.equal((await list()).find(r=>r.reference===row.reference).balance,10000)
+  assert.equal((await refreshed()).documents.length,2)
+  await pay('100')
+  const later=(await refreshed()).documents[2].email
+  assert.equal(later.state,'review')
+  assert.deepEqual(later.history,[])
   await call(historic('old'))
   assert.equal((await list()).length,2)
 })
