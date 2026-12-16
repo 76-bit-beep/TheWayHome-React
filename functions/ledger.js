@@ -106,6 +106,11 @@ export function validate(data) {
     }
     agreedCents(data.agreedTotal)
     agreedCents(data.originalQuotedTotal)
+  } else if (type === 'billing') {
+    fields.push('customer','deadline','revision')
+    requireValid(validId(data.revision) && typeof data.deadline === 'string' &&
+      /^\d{4}-\d{2}-\d{2}$/.test(data.deadline) && Number.isFinite(Date.parse(data.deadline))
+      && new Date(data.deadline).toISOString().startsWith(data.deadline),'Invalid deadline or revision')
   } else if (type === 'confirm') {
     fields.push('complimentary')
     requireValid(typeof data.complimentary === 'boolean', 'Explicit approval required')

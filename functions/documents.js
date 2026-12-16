@@ -1,0 +1,128 @@
+import {createHash} from 'node:crypto'
+import {Buffer} from 'node:buffer'
+import {FieldValue} from 'firebase-admin/firestore'
+import {requireValid, validId} from './ledger.js'
+import {defaults, settings, deadline, today, overdue, validateSettings} from './business.js'
+import {renderPdf} from './pdf.js'
+
+const hash = bytes => createHash('sha256').update(bytes).digest('hex')
+const jobRef = (db,id) => db.collection('documentJobs').doc(id)
+const documentRef = (db,id) => db.collection('issuedDocuments').doc(id)
+
+// The payment ledger is append-only. The commit timestamp bounds the history on every retry.
+export async function schedule(tx,db,account,current,stay,bookingId,operationId,audit,confirming) {
+  const business = await settings(tx,db)
+  const day = today()
+  let reference = current.reference
+  const due = current.deadline ?? deadline(stay.checkIn,business.days,day)
+  const customer = current.customer ?? {name:stay.guestName,email:stay.email || '',address:'',vat:''}
+  if (confirming) {
+    const year = day.slice(0,4)
+    const counter = db.doc('invoiceCounters/'+year)
+    const last = (await tx.get(counter)).data()?.last ?? 0
+    requireValid(Number.isSafeInteger(last) && last >= 0 && last < Number.MAX_SAFE_INTEGER,'Invalid invoice sequence')
+    reference = business.prefix+'-'+year+'-'+String(last+1).padStart(4,'0')
+    tx.set(counter,{last:last+1})
+    tx.create(db.doc('invoices/'+reference),{accountId:account.id,bookingId,...audit})
+    tx.update(account,{reference,deadline:due,customer})
+  }
+  const paid = current.outstandingCents === 0
+  if (!paid && !current.totalPaidCents) return
+  const version = (current.documentVersion ?? 0)+1
+  const stage = paid ? 'paid' : 'deposit'
+  const {checkIn,checkOut,guests} = stay
+  const {agreedTotalCents,totalPaidCents,outstandingCents} = current
+  tx.create(jobRef(db,operationId),{...audit,version,stage,reference,accountId:account.id,
+    business,customer,checkIn,checkOut,guests,deadline:due,agreement:current.agreement ?? null,
+    registration:current.registration || '',requiredDepositCents:current.requiredDepositCents ?? null,
+    agreedTotalCents,totalPaidCents,outstandingCents,totalRefundedCents:current.totalRefundedCents ?? 0,
+    delivery:{eventId:reference+'-'+stage+'-v'+version,to:customer.email,bcc:paid ? business.copy : null}})
+  tx.update(account,{documentVersion:version})
+}
+
+export async function generate(db,id,render = renderPdf) {
+  const job = jobRef(db,id)
+  const target = documentRef(db,id)
+  const snapshot = (await job.get()).data()
+  if (!snapshot || (await target.get()).exists) return
+  try {
+    const ledger = db.collection('bookingAccounts').doc(snapshot.accountId).collection('payments')
+    const records = await ledger.where('recordedAt','<=',snapshot.recordedAt).orderBy('recordedAt').get()
+    const history = records.docs.map(doc => {
+      const row = doc.data()
+      return {id:doc.id,type:row.type,amountCents:row.amountCents,receivedOn:row.receivedOn || null,
+        refundedOn:row.refundedOn || null,method:row.method || '',reference:row.reference || '',
+        depositChange:row.depositChange || 0,reverses:row.reverses || null,
+        settled:row.summary?.outstandingCents === 0,date:row.recordedAt.toDate().toISOString()}
+    })
+    const issued = today(snapshot.recordedAt.toMillis())
+    const bytes = Buffer.from(await render({...snapshot,issued,history}))
+    await db.runTransaction(async tx => {
+      if ((await tx.get(target)).exists) return
+      let chunks = 0
+      for (let offset=0;offset<bytes.length;offset+=500000) {
+        tx.create(target.collection('parts').doc(String(chunks++)),{bytes:bytes.subarray(offset,offset+500000)})
+      }
+      tx.create(target,{...snapshot,issued,hash:hash(bytes),chunks,generatedAt:FieldValue.serverTimestamp()})
+    })
+  } catch {
+    await db.collection('documentFailures').doc(id).set({failedAt:FieldValue.serverTimestamp()})
+    throw Error('PDF generation failed')
+  }
+}
+
+async function list(db) {
+  const [refs,jobs] = await Promise.all([db.collection('invoices').get(),db.collection('documentJobs').get()])
+  const documents = await Promise.all(jobs.docs.map(async doc => {
+    const {reference,version,stage,recordedAt} = doc.data()
+    const issued = (await documentRef(db,doc.id).get()).data()
+    const status = issued ? 'Ready' : (await db.doc('documentFailures/'+doc.id).get()).exists ? 'Failed' : 'Pending'
+    return {id:doc.id,reference,version,stage,status,date:today(recordedAt.toMillis()),hash:issued?.hash ?? ''}
+  }))
+  return Promise.all(refs.docs.map(async doc => {
+    const {accountId,bookingId} = doc.data()
+    const a = (await db.collection('bookingAccounts').doc(accountId).get()).data()
+    const balance = a.cancelledAt ? 0 : a.outstandingCents
+    return {reference:doc.id,bookingId,customer:a.customer,total:a.agreedTotalCents,received:a.totalPaidCents,
+      balance,status:a.cancelledAt ? 'Cancelled' : a.paymentStatus.replaceAll('_',' '),
+      deadline:a.deadline,overdue:overdue(a.deadline,balance),refunded:a.totalRefundedCents || 0,
+      documents:documents.filter(d=>d.reference===doc.id).sort((a,b)=>a.version-b.version)}
+  }))
+}
+export async function documents(db,command,actorUid) {
+  const {type,id,operationId,values,version} = command
+  requireValid(validId(operationId),'Invalid operation')
+  const config = db.doc('privateBusiness/settings')
+  if (type === 'business') {
+    const saved = (await config.get()).data()
+    return {values:saved?.values ?? defaults,version:saved?.version ?? null}
+  }
+  if (type === 'saveBusiness') {
+    validateSettings(values)
+    return db.runTransaction(async tx=>{
+      const current = (await tx.get(config)).data()
+      requireValid((current?.version ?? null) === version,'Settings changed. Reload first.')
+      // Only the rate used by the public quotation belongs in public pricing.
+      const pricing = db.doc('pricingSettings/default')
+      const price = await tx.get(pricing)
+      if (price.exists && price.data().depositBps !== values.depositBps) {
+        tx.update(pricing,{depositBps:values.depositBps})
+      }
+      tx.set(config,{values,version:operationId,actorUid,updatedAt:FieldValue.serverTimestamp()})
+      return {values,version:operationId}
+    })
+  }
+  if (type === 'invoices') return list(db)
+  requireValid(validId(id) && (await jobRef(db,id).get()).exists,'Unknown document')
+  if (type === 'retryPdf') {
+    await generate(db,id)
+    return {ready:true}
+  }
+  const target = documentRef(db,id)
+  const issued = (await target.get()).data()
+  requireValid(issued,'Document unavailable')
+  const parts = await db.getAll(...Array.from({length:issued.chunks},(_,i)=>target.collection('parts').doc(String(i))))
+  const bytes = Buffer.concat(parts.map(doc=>doc.data().bytes))
+  requireValid(hash(bytes)===issued.hash,'Document integrity check failed')
+  return {pdf:bytes.toString('base64')}
+}

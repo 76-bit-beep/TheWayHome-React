@@ -1,6 +1,8 @@
+import {preferences,validateBilling,overdue} from './business.js'
+import {schedule} from './documents.js'
 import {terms} from './pricing.js'
 import {authoritativeQuote} from './pricingStore.js'
-import {defaultDepositBps, requirement, remainingDeposit} from './deposit.js'
+import {requirement, remainingDeposit} from './deposit.js'
 import {createHash, randomUUID} from 'node:crypto'
 import {confirm, cancel, manualRequest} from './reservations.js'
 import {FieldValue} from 'firebase-admin/firestore'
@@ -82,11 +84,12 @@ export function execute(db, command, actorUid) {
       const agreement = terms(command.agreedTotal, original, original.version, command.method)
       check(agreement, 'Invalid VAT method or total')
       const total = agreement.grossCents
+      const {deadline,registration} = await preferences(tx,db,command.checkIn)
       const deposit = validatedDeposit(total, command)
       tx.create(sourceRef, {...manualRequest(command, audit.recordedAt),
         quotation:original, quotedTotal:original.grossCents / 100, agreedTotal:total / 100, accountId, financeRevision: operationId})
       tx.create(db.collection('bookingAccounts').doc(accountId), {
-        requestId: sourceId, bookingId: null, manualCreation: true, sourceCreatedAt: audit.recordedAt, currency: 'ZAR',
+        requestId: sourceId, bookingId: null, manualCreation: true, deadline, registration, sourceCreatedAt: audit.recordedAt, currency: 'ZAR',
         ...summarize(total, 0, 0), ...deposit, agreement:{...agreement,...deposit}, depositUnit:command.unit, revision: operationId,
         createdBy: actorUid, createdAt: audit.recordedAt
       })
@@ -125,8 +128,10 @@ export function execute(db, command, actorUid) {
       return finish(reconcile(tx, snapshot, account, command, audit))
     }
     if (type === 'inspect' || type === 'overview') {
-      if (!current) return {paymentStatus: request ? 'unpaid' : 'unknown', history: []}
+      if (!current) return {...(request && type === 'inspect' ? {defaultBps:(record.paymentTerms ?? await preferences(tx,db,record.checkIn)).depositBps} : {}),paymentStatus: request ? 'unpaid' : 'unknown', history: []}
       const view = {
+        ...(current.deadline ? {deadline:current.deadline,overdue:overdue(current.deadline,current.outstandingCents),
+          customer:current.customer ?? {name:record.guestName || '',email:record.email || '',address:'',vat:''}} : {}),
         ...summarize(current.agreedTotalCents, current.totalPaidCents, current.depositCents),
         totalRefundedCents: current.totalRefundedCents ?? 0,
         totalReceivedCents: current.totalPaidCents + (current.totalRefundedCents ?? 0),
@@ -155,6 +160,15 @@ export function execute(db, command, actorUid) {
       : (record.status === 'confirmed' || (type === 'refund' && record.status === 'cancelled'))
         && (record.currency === 'ZAR' || (record.currency == null && current?.reconciliation)),
     'Reservation no longer active')
+    if (type === 'billing') {
+      check(current?.deadline && current.revision === command.revision,'Account changed. Refresh first.')
+      validateBilling(command.customer)
+      const changes = {deadline:command.deadline,customer:command.customer}
+      tx.create(account.collection('billingChanges').doc(operationId),{...changes,...audit})
+      tx.update(account,{...changes,revision:operationId})
+      tx.update(sourceRef,{financeRevision:operationId})
+      return finish(changes)
+    }
     if (type === 'decline') {
       check(request && !current?.totalPaidCents, 'Resolve recorded payments before declining')
       tx.update(sourceRef, {status: 'declined', declinedAt: audit.recordedAt, declinedBy: actorUid})
@@ -204,11 +218,15 @@ export function execute(db, command, actorUid) {
       const agreement = original ? terms(command.agreedTotal, original, original.version, command.method) : null
       check(original ? !!agreement : command.method === undefined, 'Invalid VAT terms')
       summary = summarize(agreement?.grossCents ?? agreedCents(command.agreedTotal), 0, 0)
+      const prefs = record.paymentTerms ?? await preferences(tx,db,record.checkIn)
+      const deposit = requirement(summary.agreedTotalCents,'percentage',command.agreedTotal ? prefs.depositBps : 0)
+      check(!command.agreedTotal || deposit.requiredDepositCents > 0,'Deposit rounds to zero. Review settings.')
       tx.create(account, {
+        deadline:prefs.deadline,registration:prefs.registration,
         requestId: request ? sourceId : null, bookingId: request ? null : sourceId,
         sourceCreatedAt: snapshot.createTime, currency: 'ZAR', ...summary,
-        ...(agreement ? {agreement, depositUnit:'percentage', zeroApproved:false} : {}),
-        ...requirement(summary.agreedTotalCents, 'percentage', command.agreedTotal ? defaultDepositBps : 0),
+        ...(agreement ? {agreement:{...agreement,...deposit}, depositUnit:'percentage', zeroApproved:false} : {}),
+        ...deposit,
         revision: operationId, createdBy: actorUid, createdAt: audit.recordedAt
       })
       tx.update(sourceRef, {accountId, agreedTotal: summary.agreedTotalCents / 100, financeRevision: operationId})
@@ -240,6 +258,9 @@ export function execute(db, command, actorUid) {
       if (command.confirmBooking) {
         const confirmed = await confirm(tx, db, snapshot, account, {...current, ...summary}, command, audit)
         summary = {...summary, ...confirmed}
+      }
+      if (!request && current.reference && type === 'payment' && summary.outstandingCents === 0) {
+        await schedule(tx,db,account,{...current,...summary},record,sourceId,operationId,audit,false)
       }
       if (referenceMarker) tx.create(referenceMarker, {operationId, ...audit})
       tx.create(payments.doc(operationId), {...command, ...audit, ...entry})

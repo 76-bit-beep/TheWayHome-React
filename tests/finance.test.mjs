@@ -572,3 +572,75 @@ test('Refunds are immutable, capped, concurrent-safe and independent of cancella
   assert.equal((await getDoc(stay)).data().status,'cancelled')
   assert.equal((await getDoc(night)).exists(),false)
 })
+
+test('Private business settings, frozen terms and atomic invoice lifecycle',async t=>{
+  const {db} = await historicalFixtures(t)
+  const op = (type,data={})=>({type,operationId:randomUUID(),...data})
+  for (const type of ['business','saveBusiness','invoices','getPdf','retryPdf']) {
+    await assert.rejects(call(op(type),'other'),/PERMISSION_DENIED/)
+    await assert.rejects(call(op(type),null),/UNAUTHENTICATED/)
+  }
+  const {values} = await call(op('business'))
+  assert.equal(values.depositBps,5000)
+  assert.equal(values.days,7)
+  assert.equal(values.bank,'')
+  const save = (changes,version=null)=>call(op('saveBusiness',{version,values:{...values,...changes}}))
+  for(const changes of [{days:-1},{depositBps:0},{prefix:'../'},{bank:'Incomplete'},{email:'invalid'}])
+    await assert.rejects(save(changes),/INVALID_ARGUMENT/)
+  const saved = await save({depositBps:3000,days:5})
+  const {version} = await call(op('standard',{rate:400,version:null}))
+  const pending = async day=>{
+    const {requestId:sourceId} = await call(op('request',{guestName:'Sample Guest',email:'guest@example.test',
+      guests:2,phone:'12345',notes:'',checkIn:'2035-03-'+day,checkOut:'2035-03-'+(day+1),
+      snapshot:{...terms(800,{enabled:false,bps:1500,method:'exclusive'},version),...requirement(80000,'percentage',3000)}}),null)
+    await call({...open,sourceId,operationId:randomUUID(),agreedTotal:800})
+    return sourceId
+  }
+  const publicPricing = (await getDoc(doc(db,'pricingSettings/default'))).data()
+  assert.equal(quotation('2035-03-10','2035-03-11',2,publicPricing,[]).snapshot.requiredDepositCents,24000)
+  assert.equal(publicPricing.bank,undefined)
+  const first = await pending(10)
+  const second = await pending(12)
+  const inspect = sourceId=>call(op('inspect',{...target,sourceId}))
+  const before = await inspect(first)
+  assert.equal(before.requiredDepositCents,24000)
+  assert.equal(before.deadline,'2035-03-05')
+  await call(op('billing',{...target,sourceId:first,customer:{...before.customer,address:'Example Street'},
+    revision:before.revision,deadline:'2035-03-06'}))
+  const confirm = (sourceId,amount,shortcut)=>({...payment(amount),sourceId,shortcut,confirmBooking:true})
+  const deposit = confirm(first,'240','deposit')
+  const [booked,duplicate] = await Promise.all([call(deposit),call(deposit),call(confirm(second,'800','full'))])
+  assert.deepEqual(booked,duplicate)
+  const list = ()=>call(op('invoices'))
+  const rows = await list()
+  assert.equal(rows.length,2)
+  assert.deepEqual(rows.map(r=>r.reference.slice(-4)).sort(),['0001','0002'])
+  const row = rows.find(r=>r.bookingId===booked.bookingId)
+  assert.equal(row.deadline,'2035-03-06')
+  assert.deepEqual(row.documents.map(d=>d.stage),['deposit'])
+  assert.deepEqual(rows.find(r=>r!==row).documents.map(d=>d.stage),['paid'])
+  const id = row.documents[0].id
+  for(const path of ['privateBusiness/settings','invoiceCounters/'+row.reference.split('-')[1],
+    'invoices/'+row.reference,'documentJobs/'+id,'issuedDocuments/'+id,'issuedDocuments/'+id+'/parts/0']) {
+    await assertFails(getDoc(doc(db,path)))
+    await assertFails(setDoc(doc(db,path),{}))
+  }
+  const pdf = async()=> (await call(op('getPdf',{id}))).pdf
+  const original = await pdf()
+  assert.ok(original.startsWith('JVBER'))
+  await save({prefix:'NEW',name:'Updated sample'},saved.version)
+  await call(op('retryPdf',{id}))
+  const pay = amount=>call({...payment(amount),source:'bookings',sourceId:booked.bookingId})
+  await pay('100')
+  assert.equal((await list()).find(r=>r.reference===row.reference).documents.length,1)
+  await pay('460')
+  const paid = (await list()).find(r=>r.reference===row.reference)
+  assert.equal(paid.balance,0)
+  assert.deepEqual(paid.documents.map(d=>d.stage),['deposit','paid'])
+  assert.ok(paid.documents.every(d=>d.status==='Ready' && d.hash.length===64))
+  await call(refund(booked.bookingId,(await inspectBooking(booked.bookingId)).revision,'100'))
+  assert.equal(await pdf(),original)
+  assert.equal((await list()).find(r=>r.reference===row.reference).balance,10000)
+  await call(historic('old'))
+  assert.equal((await list()).length,2)
+})

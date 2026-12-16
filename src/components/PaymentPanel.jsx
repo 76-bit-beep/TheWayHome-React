@@ -1,3 +1,4 @@
+import {BillingDetails} from './BusinessSettings.jsx'
 import {Option, PaymentOptions} from './AdminAccordion.jsx'
 import {Method} from './VatSettings.jsx'
 import Bill from './Bill.jsx'
@@ -5,7 +6,7 @@ import {terms} from '../../functions/pricing.js'
 import {paymentHistory} from '../utils/paymentHistory.js'
 import ReconcilePayments from './ReconcilePayments.jsx'
 import DepositControls, {RefundControl} from './DepositControls.jsx'
-import {remainingDeposit, defaultDepositBps} from '../../functions/deposit.js'
+import {remainingDeposit, defaultDepositBps, requirement} from '../../functions/deposit.js'
 import {useEffect, useRef, useState} from 'react'
 import {finance} from '../utils/adminFinance.js'
 import {zar as money} from '../utils/zar.js'
@@ -26,7 +27,9 @@ export default function PaymentPanel({booking, priceVerified, notify}) {
   const [method, setMethod] = useState()
   const original = booking.quotation
   const [price, setPrice] = useState(String(original ? original.baseCents / 100 : booking.agreedTotal ?? booking.quotedTotal ?? ''))
-  const proposed = original && terms(Number(price), original, original.version, method)
+  const proposal = original && terms(Number(price), original, original.version, method)
+  const defaultBps=account?.defaultBps ?? defaultDepositBps
+  const proposed = proposal && {...proposal,...requirement(proposal.grossCents,'percentage',proposal.grossCents?defaultBps:0)}
 
   useEffect(() => {
     let active = true
@@ -138,12 +141,16 @@ export default function PaymentPanel({booking, priceVerified, notify}) {
             </Option>
           </PaymentOptions>}
           {original && <Bill snapshot={proposed} />}
-          {!original && <small>Historical VAT treatment unknown. Standard deposit {defaultDepositBps / 100}%.</small>}
+          {!original && <small>Historical VAT treatment unknown. Standard deposit {defaultBps / 100}%.</small>}
           <button disabled={!priceVerified || (!!original && !proposed)}>Save agreed price</button>
         </form>}
         {opened && <>
           <Bill snapshot={agreement} account={account} archived={archived} depositMet={due === 0}
             history={pending ? null : paymentHistory(account)} />
+          {!archived && account.deadline && <>
+            {account.outstandingCents>0 && <p className={account.overdue?'overdue':''}>Balance due {account.deadline}{account.overdue && ' · Overdue'}</p>}
+            <BillingDetails key={account.revision} account={account} submit={submit}/>
+          </>}
           {!archived && !free ? <DepositControls key={account.revision} account={account}
             pending={pending} priceVerified={priceVerified}
             setDirty={setDirty} submit={submit} busy={busy} error={error}>{audit}</DepositControls>

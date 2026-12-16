@@ -15,7 +15,6 @@ import {loadPricing, quotation} from '../utils/pricing.js'
 import {defaultDepositBps, requirement} from '../../functions/deposit.js'
 import {decimal, hundredths} from '../utils/depositInput.js'
 
-const standardDeposit = {unit: 'percentage', text: decimal(defaultDepositBps)}
 const initialForm = {
   guestName: '',
   email: '',
@@ -26,12 +25,14 @@ const initialForm = {
   notes: ''
 }
 
-function ManualReservation({vatDirty, pricingVersion, bookings = [], onSaved, onCancel}) {
+function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [], onSaved, onCancel}) {
   const submission = useRef(null)
   const [form, setForm] = useState({...initialForm})
   const [override, setOverride] = useState(null)
   const method = override?.version === pricingVersion ? override?.method : undefined
-  const [draft, setDraft] = useState(standardDeposit)
+  const standardDeposit = {unit:'percentage',text:decimal(defaultBps ?? defaultDepositBps)}
+  const [overrideDeposit,setDraft] = useState(null)
+  const draft = overrideDeposit ?? standardDeposit
   const [saving, setSaving] = useState(false)
   const [agreedPrice, setAgreedPrice] = useState('')
   const [error, setError] = useState('')
@@ -231,7 +232,7 @@ function ManualReservation({vatDirty, pricingVersion, bookings = [], onSaved, on
       setForm({...initialForm})
       setAgreedPrice('')
       setOverride(null)
-      setDraft(standardDeposit)
+      setDraft(null)
       onSaved?.()
     } catch (err) {
       console.error('Manual reservation failed:', err)

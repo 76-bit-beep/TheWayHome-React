@@ -1,3 +1,4 @@
+import {preferences,settings as businessSettings} from './business.js'
 import {FieldValue} from 'firebase-admin/firestore'
 import {isDeepStrictEqual} from 'node:util'
 import {validId, requireValid} from './ledger.js'
@@ -29,7 +30,8 @@ export function submitRequest(db, data) {
     requireValid(isDeepStrictEqual(snapshot, price.snapshot), 'Pricing changed. Review the revised quotation.', 'failed-precondition')
     const availability = await tx.getAll(...nights.map(day => db.doc('publicAvailability/' + day)))
     requireValid(availability.every(doc => !doc.exists), 'Dates no longer available', 'failed-precondition')
-    tx.create(db.doc('bookingRequests/' + operationId), {...guest, status:'pending', createdAt:FieldValue.serverTimestamp(),
+    const paymentTerms = await preferences(tx,db,checkIn)
+    tx.create(db.doc('bookingRequests/' + operationId), {...guest, paymentTerms, status:'pending', createdAt:FieldValue.serverTimestamp(),
       quotedTotal:snapshot.grossCents / 100, quotation:snapshot, priceBreakdown:price.breakdown,
       currency:'ZAR', nights:price.nights, minimumStay:price.minimumStay})
     return {requestId:operationId}
@@ -54,7 +56,7 @@ export function changePricing(db, command, actorUid) {
     }
     requireValid((previous?.version ?? null) === version, 'Pricing changed. Reload before editing.', 'failed-precondition')
     requireValid(previous || type === 'standard', 'Save the standard price first.')
-    const settings = {currency:'ZAR', minimumStay:1, version:operationId,
+    const settings = {depositBps:(await businessSettings(tx,db)).depositBps,currency:'ZAR', minimumStay:1, version:operationId,
       nightlyRate:type === 'standard' ? rate : previous.nightlyRate, vat:previous?.vat ?? defaultVat}
     let beforePeriod = null
     if (type === 'vat') {

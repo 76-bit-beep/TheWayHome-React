@@ -1,3 +1,5 @@
+import BusinessSettings from './BusinessSettings.jsx'
+import Invoices from './Invoices.jsx'
 import {zar} from '../utils/zar.js'
 import './AdminDashboard.css'
 import {useEffect, useMemo, useState} from 'react'
@@ -222,6 +224,7 @@ function PriceAdjustment({original, agreed, basis}) {
 }
 
 function AdminDashboard() {
+  const [defaultBps,setDefaultBps]=useState(null)
   const [balances, setBalances] = useState({})
   const [vatDirty, setVatDirty] = useState(false)
   const [notice, setNotice] = useState('')
@@ -618,7 +621,7 @@ const handleDeleteReservation = async (booking) => {
       </p>}
       <button
         type="button"
-        disabled={vatDirty && !showManualReservation}
+        disabled={(vatDirty || (localFinance && !defaultBps)) && !showManualReservation}
         style={styles.button}
         onClick={() => setShowManualReservation((current) => !current)}
       >
@@ -630,7 +633,7 @@ const handleDeleteReservation = async (booking) => {
 
       {showManualReservation && (
     <div style={{marginTop: '20px'}}>
-      <ManualReservation
+      <ManualReservation defaultBps={defaultBps}
         vatDirty={vatDirty} pricingVersion={currentSettings?.version}
         bookings={bookings}
         onSaved={() => {
@@ -1309,6 +1312,7 @@ const handleDeleteReservation = async (booking) => {
         </details>
       )}
 
+      {localFinance && <Invoices style={styles.card} bookings={bookings} />}
       <details className="admin-advanced" style={styles.card}>
         <summary>Advanced Options</summary>
         <section>
@@ -1325,7 +1329,7 @@ const handleDeleteReservation = async (booking) => {
             <PricingManagement vatDirty={vatDirty} setVatDirty={setVatDirty} />
           </div>
         </section>
-
+        {localFinance && <BusinessSettings onLoad={setDefaultBps} />}
       </details>
       <footer className="admin-figtree">
         <img src={import.meta.env.BASE_URL + 'images/figtree/figtreelogo-128w.webp'} width="48" height="48" alt="" />

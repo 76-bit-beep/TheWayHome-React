@@ -1,0 +1,80 @@
+import {useEffect,useState} from 'react'
+import {finance} from '../utils/adminFinance.js'
+import {zar} from '../utils/zar.js'
+import {AdminAccordion,Option} from './AdminAccordion.jsx'
+
+function PdfActions({document:doc,reference,refresh}) {
+  const [url,setUrl]=useState('')
+  const [error,setError]=useState('')
+  const [busy,setBusy]=useState(false)
+  useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url])
+  async function run(action) {
+    setBusy(true)
+    setError('')
+    try {
+      if(action==='retry') {
+        await finance({type:'retryPdf',id:doc.id})
+        refresh()
+        return
+      }
+      const {pdf}=await finance({type:'getPdf',id:doc.id})
+      const bytes=Uint8Array.from(atob(pdf),ch=>ch.charCodeAt(0))
+      const link=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}))
+      if(action==='view') setUrl(link)
+      else {
+        const a=document.createElement('a')
+        a.href=link
+        a.download=reference+'-v'+doc.version+'.pdf'
+        a.click()
+        setTimeout(()=>URL.revokeObjectURL(link),30000)
+      }
+    } catch(e) {setError(e.message)}
+    finally {setBusy(false)}
+  }
+  return <section className="invoice-version">
+    <strong>{doc.stage==='paid'?'Paid statement':'Deposit confirmation'} · v{doc.version}</strong>
+    <p>{doc.date} · {doc.status}</p>
+    {doc.status==='Ready'?<>
+      <button disabled={busy} onClick={()=>url?setUrl(''):run('view')}>{url?'Close PDF':'View PDF'}</button>
+      <button disabled={busy} onClick={()=>run('download')}>Download PDF</button>
+      {url && <><a href={url} target="_blank" rel="noopener noreferrer">Open in new tab</a>
+        <iframe title={reference+' version '+doc.version} src={url}/></>}
+    </>:<button disabled={busy} onClick={()=>run('retry')}>Retry generation</button>}
+    {error && <p role="alert">{error}</p>}
+  </section>
+}
+
+export default function Invoices({style,bookings}) {
+  const [open,setOpen]=useState(false)
+  const [rows,setRows]=useState([])
+  const [message,setMessage]=useState('')
+  const [query,setQuery]=useState('')
+  const [version,setVersion]=useState(0)
+  function refresh(){setVersion(v=>v+1)}
+  useEffect(()=>{
+    if(!open)return
+    let active=true
+    finance({type:'invoices'}).then(data=>{
+      if(!active)return
+      setRows(data.sort((a,b)=>b.reference.localeCompare(a.reference)))
+      setMessage(data.length?'':'No invoices yet.')
+    }).catch(e=>{if(active)setMessage(e.message)})
+    return ()=>{active=false}
+  },[open,version,bookings])
+  const matches=rows.filter(row=>(row.reference+' '+row.customer.name).toLowerCase().includes(query.trim().toLowerCase()))
+  return <details className="admin-advanced invoices" style={style} onToggle={event=>setOpen(event.currentTarget.open)}>
+    <summary>Invoices</summary>
+    <label>Search invoices<input type="search" placeholder="Reference or customer name" value={query} onChange={e=>setQuery(e.target.value)}/></label>
+    <button className="invoice-action" onClick={refresh}>Refresh invoices</button>
+    <p role="status">{message || (rows.length && !matches.length?'No matching invoices.':'')}</p>
+    <AdminAccordion>{matches.map(row=><Option key={row.reference} title={row.reference+' · '+row.customer.name}
+      summary={<>
+        Total {zar(row.total)} · Net received {zar(row.received)} · Outstanding {zar(row.balance)}
+        <br/>{row.status} {row.balance>0 && ' · Due '+row.deadline} {row.overdue && <strong className="overdue">Overdue</strong>}
+      </>}>
+      {row.refunded>0 && <p>Refunded {zar(row.refunded)} · Review any credit adjustment separately.</p>}
+      {!row.documents.length && <p>No payment document prepared.</p>}
+      {row.documents.map(doc=><PdfActions key={doc.id} document={doc} reference={row.reference} refresh={refresh}/>)}
+    </Option>)}</AdminAccordion>
+  </details>
+}

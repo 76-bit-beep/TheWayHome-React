@@ -10,6 +10,7 @@
     "test": "firebase emulators:exec --config firebase.test.json --project demo-thewayhome --only firestore,functions \"npm run test:local\"",
     "test:browser": "firebase emulators:exec --config firebase.test.json --project demo-thewayhome --only auth,functions,firestore \"node tests/finance.browser.mjs\"",
     "test:refunds": "firebase emulators:exec --config firebase.test.json --project demo-thewayhome --only auth,functions,firestore \"node tests/refunds.browser.mjs\"",
+    "test:invoices": "firebase emulators:exec --config firebase.test.json --project demo-thewayhome --only auth,functions,firestore \"node tests/invoices.browser.mjs\"",
     "test:local": "node tests/run-local.mjs",
     "dev": "vite",
     "build": "vite build",

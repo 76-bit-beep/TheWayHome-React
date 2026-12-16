@@ -1,3 +1,4 @@
+import {schedule} from './documents.js'
 import {remainingDeposit} from './deposit.js'
 import {requireValid} from './ledger.js'
 
@@ -75,6 +76,7 @@ export async function confirm(tx, db, snapshot, account, current, command, audit
     : 'Dates no longer available. Payment remains recorded.')
   const booking = db.collection('bookings').doc()
   const {guestName, email, phone, guests, checkIn, checkOut, notes} = request
+  await schedule(tx,db,account,current,request,booking.id,command.operationId,audit,true)
   tx.create(booking, {guestName, email, phone, guests, checkIn, checkOut, notes,
     status: 'confirmed', source: request.source === 'manual' ? 'manual' : 'request',
     requestId: snapshot.id, accountId: account.id, originalQuotedTotal: request.quotedTotal ?? null,

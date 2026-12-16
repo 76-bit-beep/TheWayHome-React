@@ -1,3 +1,4 @@
+import {documents,generate} from './documents.js'
 import {submitRequest, changePricing} from './pricingStore.js'
 import {initializeApp} from 'firebase-admin/app'
 import {getFirestore} from 'firebase-admin/firestore'
@@ -31,8 +32,16 @@ export const financialOperation = onCall(async ({auth, data}) => {
     if (['readVat','vat','standard','period','removePeriod'].includes(data.type)) {
       return await changePricing(database, data, auth.uid)
     }
+    if (['business','saveBusiness','invoices','getPdf','retryPdf'].includes(data.type)) {
+      return await documents(database,data,auth.uid)
+    }
     validate(data)
-    return await execute(database, data, auth.uid)
+    const result = await execute(database, data, auth.uid)
+    if (data.type === 'confirm' || data.type === 'payment') {
+      // The ledger commit is final. A failed or interrupted job remains recoverable.
+      try { await generate(database,data.operationId) } catch { /* Retry from Invoices */ }
+    }
+    return result
   } catch (error) {
     if (error instanceof LedgerError) throw new HttpsError(error.code, error.message)
     throw error

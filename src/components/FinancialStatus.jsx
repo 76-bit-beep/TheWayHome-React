@@ -20,7 +20,7 @@ export function Status({account, archived}) {
   return <span className={'finance-state ' + state}>
     {account.totalRefundedCents && !account.totalPaidCents ? 'Fully refunded' : account.zeroApproved && !account.totalPaidCents ? 'Deposit waived – awaiting full payment' : label}
     {account.outstandingCents > 0 &&
-      <strong> · {zar(account.outstandingCents)} outstanding</strong>}
+      <strong> · {zar(account.outstandingCents)} outstanding{account.overdue && <span className="overdue"> · Overdue</span>}</strong>}
   </span>
 }
 

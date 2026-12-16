@@ -36,6 +36,11 @@ export function quotation(checkIn, checkOut, guests, settings, seasons) {
   const price = calculateBookingPrice(checkIn, checkOut, guests, settings, seasons)
   const snapshot = terms(price.total, settings.vat, settings.version)
   if (!snapshot) throw Error('Total outside the supported range')
+  if (settings.depositBps != null) {
+    const deposit = requirement(snapshot.grossCents,'percentage',settings.depositBps)
+    if (!deposit?.requiredDepositCents) throw Error('Invalid default deposit')
+    Object.assign(snapshot,deposit)
+  }
   // Allocate rounding differences across nights so their sum matches the agreement.
   let runningBase = 0
   let runningGross = 0
