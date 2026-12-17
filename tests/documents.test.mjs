@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import {createRequire} from 'node:module'
 import process from 'node:process'
 import {randomUUID} from 'node:crypto'
-import {deadline,defaults,overdue,today} from '../functions/business.js'
+import {businessValues,validateSettings,deadline,defaults,overdue,today} from '../functions/business.js'
 import {sample} from './sampleInvoice.mjs'
 import {renderPdf,documentStatus} from '../functions/pdf.js'
 import {generate,documents} from '../functions/documents.js'
@@ -12,6 +12,17 @@ import {execute} from '../functions/store.js'
 import {changePricing} from '../functions/pricingStore.js'
 const backend=createRequire(new URL('../functions/package.json',import.meta.url))
 const {PDFDocument}=backend('pdf-lib')
+
+test('Private bank settings support existing values and optional fields',()=>{
+  const legacy={...defaults}
+  delete legacy.instructions
+  assert.deepEqual(businessValues(legacy),defaults)
+  const pair={...defaults,bank:'Example Bank',number:'0000012345',instructions:'Use the invoice reference.'}
+  validateSettings(pair)
+  validateSettings({...pair,holder:'Example',branch:'000000',accountType:'Example'})
+  for(const change of [{bank:''},{number:''},{number:'bad'},{branch:'123'},{instructions:'a'.repeat(255)}])
+    assert.throws(()=>validateSettings({...pair,...change}))
+})
 
 test('South African calendar, seven days, immediate payment and overdue balances',()=>{
   assert.equal(today(Date.parse('2026-12-31T22:00:00Z')),'2027-01-01')

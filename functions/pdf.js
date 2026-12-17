@@ -156,7 +156,7 @@ export async function renderPdf(data) {
   text(data.cancelled?'Cancelled stay - ledger balance':'Outstanding balance',left+12,y-23,13,bold,olive)
   text(money(due),right-12,y-24,17,bold,olive,'right')
   y-=52
-  if(due && deadline && !data.cancelled)detail('Balance due '+longDate(deadline)+'    /    Payment reference '+reference)
+  if(due>0 && deadline && !data.cancelled)detail('Balance due '+longDate(deadline)+'    /    Payment reference '+reference)
   y-=20
   function table(continued=false) {
     heading('Payment history'+(continued?' (continued)':''),68)
@@ -181,11 +181,14 @@ export async function renderPdf(data) {
     box(left,y+16,span,.45,gold)
   }
   if(!entries.length)detail('No payments recorded.')
-  if(due && !data.cancelled && b.bank && b.holder && b.number && b.accountType && b.branch) {
+  if(due>0 && !data.cancelled && ((b.bank && b.number) || b.instructions?.trim())) {
     y-=10
-    heading('Banking details',75)
-    detail(b.bank+'   /   '+b.holder)
-    detail(b.accountType+'   /   '+b.number+'   /   Branch '+b.branch)
+    heading('Payment instructions',75)
+    if(b.bank && b.number) {
+      detail([b.bank,b.holder].filter(Boolean).join('   /   '))
+      detail([b.accountType,'Account '+b.number,b.branch && 'Branch '+b.branch].filter(Boolean).join('   /   '))
+    }
+    if(b.instructions?.trim())detail(b.instructions)
   }
   return pdf.save()
 }

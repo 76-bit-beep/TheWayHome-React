@@ -16,6 +16,7 @@ test('Dates and money are shared across PDF and email',()=>{
 test('Guest-only deposit and final BCC capture contain the original PDF and escaped HTML',async()=>{
   for(const stage of ['deposit','paid']) {
     const doc=sample(stage)
+    doc.business={...doc.business,bank:'Example Bank',number:'0000012345',instructions:'Use your invoice reference.'}
     doc.customer.name='<img src=x> & Guest'
     doc.delivery={to:doc.customer.email,bcc:stage==='paid'?doc.business.copy:null}
     const bytes=await renderPdf(doc)
@@ -25,6 +26,9 @@ test('Guest-only deposit and final BCC capture contain the original PDF and esca
     assert.doesNotMatch(mail.html,/<img|<script/)
     assert.equal(mail.bcc,stage==='paid'?'info@thewayhome.co.za':undefined)
     assert.ok(mail.text.includes(stage==='paid'?'Outstanding balance: R0.00':'Remaining payment deadline: 15 December 2026'))
+    for(const field of ['Example Bank','0000012345','Use your invoice reference.'])
+      assert.equal(mail.text.includes(field),stage==='deposit')
+    assert.doesNotMatch(mail.text,/Branch code|Account type|Account holder/)
     assert.match(mail.text,/R2,760.00/)
     assert.equal(mail.attachments[0].content,bytes)
     const result=await capture(mail)

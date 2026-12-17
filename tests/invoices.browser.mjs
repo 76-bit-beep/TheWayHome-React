@@ -60,9 +60,16 @@ try {
   await click('Business Settings')
   const business=page.locator('.business-settings')
   await click('Business Information')
-  await business.getByLabel('Business name').fill('Sample Lodge')
+  const contact={name:'Sample Lodge',address:'1 Example Lane',email:'office@example.test',
+    phone:'+27 22 000 0000',mobile:'+27 72 000 0000',website:'https://example.test/'}
+  for(const [label,value] of Object.entries({'Business name':contact.name,Address:contact.address,Email:contact.email,
+    Telephone:contact.phone,'Mobile / WhatsApp':contact.mobile,Website:contact.website}))
+    await business.getByLabel(label,{exact:true}).fill(value)
   await click('Banking Details')
   assert.equal(await business.getByLabel('Bank name').inputValue(),'')
+  await business.getByLabel('Bank name').fill('Example Bank')
+  await business.getByLabel('Account number').fill('0000012345')
+  await business.getByLabel('Payment instructions').fill('Use your invoice reference.')
   await widths(business,'bank')
   await click('Booking and Invoice Preferences')
   await business.getByLabel('Default required deposit').fill('35')
@@ -80,6 +87,13 @@ try {
   await execute(db,{source:'bookings',sourceId:bookingId,...pay,operationId:final,reference:'Sample balance'},actor)
   await invoices.getByText(/Outstanding R0.00/).waitFor()
   await invoices.getByText(/Pending/).waitFor()
+  const issued=async id=>(await db.doc('documentJobs/'+id).get()).data().business
+  assert.equal((await issued(deposit)).instructions,'')
+  const updated=await issued(final)
+  for(const [key,value] of Object.entries({...contact,bank:'Example Bank',number:'0000012345',holder:'',branch:'',
+    accountType:'',instructions:'Use your invoice reference.'})) assert.equal(updated[key],value)
+  const pricing=(await db.doc('pricingSettings/default').get()).data()
+  for(const key of ['bank','number','instructions']) assert.equal(pricing[key],undefined)
   await generate(db,final)
   await invoices.locator('.invoice-version').filter({hasText:'v2'}).getByText(/Ready/).waitFor({timeout:8000})
   await invoices.getByText(/Latest document.*Final paid invoice/).waitFor()

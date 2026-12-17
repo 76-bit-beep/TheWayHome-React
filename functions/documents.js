@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto'
 import {Buffer} from 'node:buffer'
 import {FieldValue} from 'firebase-admin/firestore'
 import {requireValid, validId} from './ledger.js'
-import {defaults, settings, deadline, today, overdue, validateSettings} from './business.js'
+import {defaults, businessValues, settings, deadline, today, overdue, validateSettings} from './business.js'
 import {renderPdf} from './pdf.js'
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex')
@@ -133,7 +133,7 @@ export async function documents(db,command,actorUid) {
   const config = db.doc('privateBusiness/settings')
   if (type === 'business') {
     const saved = (await config.get()).data()
-    return {values:saved?.values ?? defaults,version:saved?.version ?? null}
+    return {values:businessValues(saved?.values),version:saved?.version ?? null}
   }
   if (type === 'saveBusiness') {
     validateSettings(values)

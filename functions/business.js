@@ -4,7 +4,7 @@ import {requireValid} from './ledger.js'
 export const defaults = {
   name:'The Way Home', address:'No. 1 Ibis Street, Vredenburg, 7380, South Africa',
   email:'info@thewayhome.co.za', phone:'+27 22 713 3134', mobile:'+27 72 375 6637',
-  website:'https://thewayhome.co.za/', bank:'', holder:'', number:'', accountType:'', branch:'',
+  website:'https://thewayhome.co.za/', bank:'', holder:'', number:'', accountType:'', branch:'', instructions:'',
   depositBps:defaultDepositBps, days:7, prefix:'TWH', copy:'info@thewayhome.co.za'
 }
 
@@ -25,8 +25,8 @@ export function validateSettings(s) {
     && [s.phone,s.mobile].every(v => /^\+?[\d ()-]{7,30}$/.test(v) && v.replace(/\D/g,'').length >= 7)
     && /^https:\/\/[\w.-]+\.[a-z]{2,}(\/\S*)?$/i.test(s.website), 'Check business contact information')
   const bank = [s.bank,s.holder,s.number,s.accountType,s.branch]
-  requireValid(bank.every(v => !v) || (bank.every(v => v.trim()) && /^\d{5,24}$/.test(s.number)
-    && /^\d{6}$/.test(s.branch)), 'Complete banking details with a numeric account and six-digit branch code, or clear all fields')
+  requireValid(bank.every(v => !v) || (s.bank.trim() && /^\d{5,24}$/.test(s.number)
+    && (!s.branch || /^\d{6}$/.test(s.branch))), 'Enter a bank and numeric account number or clear all banking fields. Optional branch code must be six digits.')
   requireValid(Number.isInteger(s.depositBps) && s.depositBps >= 1 && s.depositBps <= 10000 &&
     Number.isInteger(s.days) && s.days >= 0 && s.days <= 365 && /^[A-Z][A-Z0-9]{0,11}$/.test(s.prefix),
   'Check deposit percentage, deadline days and uppercase invoice prefix')
@@ -36,8 +36,11 @@ export function validateBilling(b) {
     && b.name.trim() && (!b.email || email.test(b.email)) && (!b.vat || /^4\d{9}$/.test(b.vat)),
   'Check customer name, email and VAT number')
 }
+export function businessValues(values) {
+  return values ? {instructions:'',...values} : defaults
+}
 export async function settings(tx, db) {
-  return (await tx.get(db.doc('privateBusiness/settings'))).data()?.values ?? defaults
+  return businessValues((await tx.get(db.doc('privateBusiness/settings'))).data()?.values)
 }
 export async function preferences(tx, db, checkIn) {
   const {days,depositBps} = await settings(tx,db)

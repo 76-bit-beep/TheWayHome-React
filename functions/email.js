@@ -36,11 +36,12 @@ export function message(doc,bytes,to=doc.delivery.to) {
     sections[3].push('Invoice reference: '+reference)
     if(doc.agreement?.enabled && doc.registration) sections[3].push('VAT registration: '+doc.registration)
   }
-  if(!paid) {
+  if(!paid && doc.outstandingCents>0 && !doc.cancelled) {
     sections[3].push('Remaining payment deadline: '+longDate(deadline))
-    sections.push(['Please arrange payment of the outstanding balance by the stated deadline, using your invoice reference as the payment reference.'])
-    if(b.bank) sections.push(['Banking details:', 'Bank: '+b.bank,'Account holder: '+b.holder,
-      'Account number: '+b.number,'Account type: '+b.accountType,'Branch code: '+b.branch,'Payment reference: '+reference])
+    sections.push([b.instructions?.trim() || 'Please arrange payment of the outstanding balance by the stated deadline, using your invoice reference as the payment reference.'])
+    if(b.bank && b.number) sections.push(['Banking details:', 'Bank: '+b.bank,b.holder && 'Account holder: '+b.holder,
+      'Account number: '+b.number,b.accountType && 'Account type: '+b.accountType,b.branch && 'Branch code: '+b.branch,
+      'Payment reference: '+reference].filter(Boolean))
   }
   sections.push([paid?'Your final paid invoice is attached for your records.':'Your deposit confirmation is attached for your records.'],
     ['We look forward to welcoming you to The Way Home.'],['Kind regards,','The Way Home'],

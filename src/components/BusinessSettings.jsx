@@ -6,7 +6,7 @@ import './Invoices.css'
 
 const groups = {
   'Business Information':{name:'Business name',address:'Address',email:'Email',phone:'Telephone',mobile:'Mobile / WhatsApp',website:'Website'},
-  'Banking Details':{bank:'Bank name',holder:'Account holder',number:'Account number',accountType:'Account type',branch:'Branch code'},
+  'Banking Details':{bank:'Bank name',holder:'Account holder',number:'Account number',accountType:'Account type',branch:'Branch code',instructions:'Payment instructions'},
   'Booking and Invoice Preferences':{depositBps:'Default required deposit (%)',days:'Balance due days before check-in',prefix:'Invoice prefix',copy:'Business email copy address'}
 }
 
@@ -53,6 +53,7 @@ export default function BusinessSettings({onLoad,onError}) {
                 setConfig({...config,values:{...config.values,[field]:event.target.value}})
               }}/>
           </label>)}
+          {fields.bank && <small>Enter bank and account number together. Holder, type and branch are optional. Payment instructions appear on outstanding balances.</small>}
           {fields.days && <small>Last-minute balances are due immediately. Changes apply to new agreements.</small>}
         </Option>)}
       </AdminAccordion>
