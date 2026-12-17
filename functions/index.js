@@ -4,12 +4,12 @@ import {submitRequest, changePricing} from './pricingStore.js'
 import {initializeApp} from 'firebase-admin/app'
 import {getFirestore} from 'firebase-admin/firestore'
 import {onCall, HttpsError} from 'firebase-functions/v2/https'
-import {env} from 'node:process'
+import {env, versions} from 'node:process'
 import {LedgerError, requireValid, validate} from './ledger.js'
 import {execute} from './store.js'
 
 const projectId = 'demo-thewayhome'
-let localDb, reviewDb
+let localDb, reviewDb, productionDb
 
 function localOnly(runtime) {
   requireValid(runtime.FUNCTIONS_EMULATOR === 'true' && runtime.GCLOUD_PROJECT === projectId
@@ -43,7 +43,43 @@ export function reviewProject(runtime) {
   return hostedProject
 }
 
-export const financialOperation = onCall(request => handle(request,false))
+export function productionProject(runtime, nodeVersion = versions.node) {
+  requireValid(runtime.GCLOUD_PROJECT === hostedProject &&
+    (runtime.GOOGLE_CLOUD_PROJECT === undefined || runtime.GOOGLE_CLOUD_PROJECT === hostedProject) &&
+    runtime.K_SERVICE === 'productionfinance' && runtime.FUNCTION_TARGET === 'productionfinance' &&
+    runtime.K_REVISION?.startsWith('productionfinance-') && nodeVersion.startsWith('22.') &&
+    ['FUNCTIONS_EMULATOR','FIRESTORE_EMULATOR_HOST','FIREBASE_AUTH_EMULATOR_HOST',
+      'FIREBASE_EMULATOR_HUB','DATASTORE_EMULATOR_HOST'].every(key => runtime[key] === undefined),
+  'Wrong production runtime','failed-precondition')
+  requireValid(runtime.TWH_PRODUCTION_FINANCE_ENABLED === 'true',
+    'Production finance disabled','failed-precondition')
+  return hostedProject
+}
+
+export function productionDatabase(app, db) {
+  requireValid(app.options.projectId === hostedProject && db.projectId === hostedProject &&
+    db.databaseId === '(default)', 'Unexpected production database','failed-precondition')
+  return db
+}
+
+export function productionAccess(auth, data) {
+  requireValid(['project','projectId','database','databaseId','environment','serviceAccount',
+    'TWH_PRODUCTION_FINANCE_ENABLED'].every(key => !Object.hasOwn(data,key)), 'Unexpected routing options')
+  if (data.type === 'request') return
+  administrator(auth)
+  requireValid(auth.token?.firebase?.sign_in_provider === 'password' && auth.token.aud === hostedProject &&
+    auth.token.iss === 'https://securetoken.google.com/' + hostedProject && auth.token.sub === auth.uid,
+  'Production administrator login required','permission-denied')
+}
+
+export const productionfinance = onCall({
+  region:'africa-south1', serviceAccount:'twh-production-finance@thewayhome-f20bd.iam.gserviceaccount.com',
+  minInstances:0, maxInstances:2, concurrency:4, cpu:1, memory:'512MiB', timeoutSeconds:60,
+  cors:['https://www.thewayhome.co.za','https://thewayhome.co.za',
+    'https://thewayhome-f20bd.web.app','https://thewayhome-f20bd.firebaseapp.com']
+}, request => handle(request,'production'))
+
+export const financialOperation = onCall(request => handle(request,'local'))
 
 // Only this export is selected by the review deployment. No client chooses a database.
 export const ownerreview = onCall({
@@ -51,12 +87,21 @@ export const ownerreview = onCall({
   minInstances:0, maxInstances:2, concurrency:4, cpu:1, memory:'512MiB', timeoutSeconds:60,
   cors:['https://thewayhome-f20bd-review.web.app','https://thewayhome-f20bd-review.firebaseapp.com',
     ...(env.FUNCTIONS_EMULATOR === 'true' ? ['http://127.0.0.1:5191'] : [])]
-}, request => handle(request,true))
+}, request => handle(request,'review'))
 
-async function handle({auth,data}, review) {
+async function handle({auth,data}, mode) {
   try {
     let database
-    if (review) {
+    if (mode === 'production') {
+      const projectId = productionProject(env)
+      requireValid(typeof data?.type === 'string','Expected operation')
+      productionAccess(auth,data)
+      if (!productionDb) {
+        const app = initializeApp({projectId},'production')
+        productionDb = productionDatabase(app,getFirestore(app,'(default)'))
+      }
+      database = productionDb
+    } else if (mode === 'review') {
       const projectId = reviewProject(env)
       reviewDb ??= getFirestore(initializeApp({projectId},'review'),reviewDatabase)
       requireValid(reviewDb.databaseId === reviewDatabase,'Unexpected database','failed-precondition')
@@ -69,7 +114,7 @@ async function handle({auth,data}, review) {
     requireValid(typeof data?.type === 'string','Expected operation')
     if (data.type === 'request') return await submitRequest(database, data)
     administrator(auth)
-    if (review) {
+    if (mode === 'review') {
       requireValid(auth.token?.firebase?.sign_in_provider === 'password' && auth.token.aud === reviewProject(env),
         'Owner password login required','permission-denied')
     }

@@ -11,5 +11,9 @@
     "firebase-functions": "7.4.1",
     "nodemailer": "^10.6.7",
     "pdf-lib": "^1.17.1"
+  },
+  "overrides": {
+    "@firebase/database-compat": "2.1.7",
+    "@firebase/database-types": "1.0.22"
   }
 }
