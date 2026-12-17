@@ -1,3 +1,4 @@
+import EditBooking from './EditBooking.jsx'
 import {BillingDetails} from './BusinessSettings.jsx'
 import {Option, PaymentOptions} from './AdminAccordion.jsx'
 import {Method} from './VatSettings.jsx'
@@ -17,6 +18,7 @@ export default function PaymentPanel({booking, priceVerified, notify}) {
   const pending = booking.status === 'pending'
   const source = pending ? 'bookingRequests' : 'bookings'
   const sourceId = booking.id
+  const [editing,setEditing] = useState(null)
   const [account, setAccount] = useState(null)
   const [error, setError] = useState('')
   const [dirty, setDirty] = useState(false)
@@ -110,9 +112,29 @@ export default function PaymentPanel({booking, priceVerified, notify}) {
         {entry.reason && <><br />{entry.reason}</>}
         {entry.type === 'refund' && <><br />Recorded by {entry.actorUid}</>}
       </p>)}
+      {!pending && !archived && account && paymentHistory(account).filter(entry =>
+        entry.type === 'payment' && !entry.reversed && !entry.historical && account.totalPaidCents > entry.amountCents
+      ).map(entry => <form key={entry.id} onSubmit={event => {
+        event.preventDefault()
+        const reason = new FormData(event.currentTarget).get('reason')
+        if (window.confirm('Reverse ' + money(entry.amountCents) + ' recorded against ' + entry.reference + '? No money is transferred.')) {
+          submit({type:'reversal',reverses:entry.id,reason},'Payment reversed.')
+        }
+      }}>
+        <label>Correction reason for {entry.reference}<input name="reason" required maxLength={250}/></label>
+        <button disabled={dirty} className="secondary">Reverse {money(entry.amountCents)}</button>
+      </form>)}
     </Option>
   </>
   return <section className="payments billing-section" aria-label="Payments">
+    {!pending && !archived && (editing ?
+      <fieldset disabled={busy}>
+        <EditBooking {...editing} submit={submit} close={()=>setEditing(null)}
+          stale={!account || account.revision !== editing.account.revision ||
+            booking.editRevision !== editing.booking.editRevision || booking.financeRevision !== editing.booking.financeRevision}/>
+      </fieldset> :
+      <button type="button" disabled={busy || dirty || !account}
+        onClick={()=>{setMessage(''); setError(''); setEditing({booking,account})}}>Edit Booking</button>)}
     <h3>Payments</h3>
     {error && <p role="alert">{error}</p>}
     {message && <p role="status">{message}</p>}

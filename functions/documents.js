@@ -51,6 +51,7 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
     enqueue(tx,db,account,{...current,finalEmailEvent},operationId,delivery,paid)
   }
   tx.create(jobRef(db,operationId),{...audit,...(production ? {production:true} : {}),...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}),version,stage,reference,accountId:account.id,
+    editRevision:current.editRevision ?? null,
     business,customer,checkIn,checkOut,guests,deadline:due,agreement:current.agreement ?? null,
     registration:current.registration || '',requiredDepositCents:current.requiredDepositCents ?? null,
     agreedTotalCents,totalPaidCents,outstandingCents,totalRefundedCents:current.totalRefundedCents ?? 0,

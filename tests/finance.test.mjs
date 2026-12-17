@@ -706,3 +706,136 @@ test('Legacy price locks, reconciliation and replay preserve quotes and create n
     }
   })
 })
+
+test('Confirmed booking edits preserve agreements, availability, receipts and issued documents',async t=>{
+  const {db} = await historicalFixtures(t)
+  const env = await initializeTestEnvironment({projectId,firestore:{host:'127.0.0.1',port:8081}})
+  t.after(()=>env.cleanup())
+  const standard=await call({type:'standard',rate:400,operationId:randomUUID(),version:null})
+  const {version}=await call({type:'vat',enabled:true,bps:1500,method:'exclusive',approved:true,
+    registration:'4000000000',operationId:randomUUID(),version:standard.version})
+  const id=randomUUID()
+  const details={guestName:'First name',email:'guest@example.test',phone:'1234',notes:'',
+    guests:2,checkIn:'2032-05-01',checkOut:'2032-05-03'}
+  await call({...details,source:'bookingRequests',sourceId:id,operationId:id,type:'manual',version,
+    agreedTotal:1000,originalQuotedTotal:1600,unit:'percentage',value:5000,method:'exclusive',
+    zeroApproved:false,reason:'',complimentary:false})
+  const deposit={...payment('575'),sourceId:id,shortcut:'deposit',confirmBooking:true}
+  const {bookingId}=await call(deposit)
+  const reservation=doc(db,'bookings',bookingId)
+  const original=(await getDoc(reservation)).data()
+  const account=await inspectBooking(bookingId)
+  const edit=(changes={})=>bookingCommand(bookingId,'editBooking',{
+    ...details,revision:account.revision,editRevision:null,...changes})
+  const readPrivate=async path=>{
+    let result
+    await env.withSecurityRulesDisabled(async context=>{
+      result=(await getDoc(doc(context.firestore(),path))).data()
+    })
+    return result
+  }
+  const issued='issuedDocuments/'+deposit.operationId
+  const pdf=await readPrivate(issued)
+  const email='emailQueue/'+pdf.delivery.eventId
+  const queue=await readPrivate(email)
+  const receipt='bookingAccounts/'+original.accountId+'/payments/'+deposit.operationId
+  const receivedBefore=await readPrivate(receipt)
+  for(const actor of [null,'other']) await assert.rejects(call(edit(),actor),/UNAUTHENTICATED|PERMISSION_DENIED/)
+  for(const bad of [{guests:0},{guests:6},{checkOut:'2032-05-01'},{checkOut:'2032-06-02'},
+    {guestName:' '},{email:'invalid'},{notes:'x'.repeat(2001)},{status:'cancelled'},{totalPaidCents:0}]) {
+    await assert.rejects(call(edit(bad)))
+  }
+  const adjustment={baseCents:120000,unit:'percentage',value:4000,zeroApproved:false,reason:'Owner approval'}
+  for(const bad of [{baseCents:40000},{reason:''},{unit:'amount',value:140000},{value:0},
+    {baseCents:120001},{method:'inclusive'}]) {
+    await assert.rejects(call(edit({adjustment:{...adjustment,...bad}})))
+  }
+  const contact=edit({guestName:'Changed name',email:'updated@example.test',phone:'0123456',
+    notes:'Arrives late',guests:4,checkIn:'2032-05-02',checkOut:'2032-05-05'})
+  const result=await call(contact)
+  assert.deepEqual(await call(contact),result)
+  assert.equal(result.bookingId,bookingId)
+  const saved=(await getDoc(reservation)).data()
+  for (const key of Object.keys(details)) assert.equal(saved[key],contact[key])
+  assert.equal(saved.status,'confirmed')
+  assert.equal(saved.agreedTotal,1150)
+  assert.equal(saved.originalQuotedTotal,original.originalQuotedTotal)
+  assert.equal((await getDoc(doc(db,'publicAvailability/2032-05-01'))).exists(),false)
+  for (const date of ['02','03','04']) {
+    assert.equal((await getDoc(doc(db,'publicAvailability/2032-05-'+date))).data().bookingId,bookingId)
+  }
+  assert.equal((await getDoc(doc(db,'publicAvailability/2032-05-05'))).exists(),false)
+  assert.deepEqual((await inspectBooking(bookingId)).agreement,account.agreement)
+  assert.equal((await inspectBooking(bookingId)).customer.email,contact.email)
+  assert.deepEqual(await readPrivate(email),queue)
+  await assert.rejects(call(edit()),/changed/)
+  await call({type:'vat',enabled:false,registration:'',bps:1200,method:'inclusive',version,operationId:randomUUID()})
+  const change={...contact,operationId:randomUUID(),revision:contact.operationId,
+    editRevision:contact.operationId,adjustment}
+  await call(change)
+  const revised=await inspectBooking(bookingId)
+  assert.equal(revised.agreedTotalCents,138000)
+  assert.equal(revised.outstandingCents,80500)
+  assert.equal(revised.requiredDepositCents,55200)
+  assert.equal(revised.agreement.vatCents,18000)
+  assert.equal(revised.agreement.version,version)
+  assert.equal(revised.agreement.method,'exclusive')
+  assert.deepEqual(revised.history,account.history)
+  assert.deepEqual(await readPrivate(issued),pdf)
+  assert.deepEqual(await readPrivate(receipt),receivedBefore)
+  const auditPath='bookings/'+bookingId+'/edits/'+change.operationId
+  const audit=await readPrivate(auditPath)
+  assert.equal(audit.actorUid,uid)
+  assert.ok(audit.recordedAt.toMillis())
+  assert.equal(audit.reason,adjustment.reason)
+  assert.equal(audit.financialBefore.agreedTotalCents,115000)
+  assert.equal(audit.financialAfter.agreedTotalCents,138000)
+  await assertFails(getDoc(doc(db,auditPath)))
+  const extra={...payment('25'),source:'bookings',sourceId:bookingId}
+  await call(extra)
+  await assert.rejects(call({...contact,revision:change.operationId,editRevision:change.operationId,
+    operationId:randomUUID()}),/changed/)
+  await call(bookingCommand(bookingId,'reversal',{reverses:extra.operationId,reason:'Wrong receipt'}))
+  assert.equal((await inspectBooking(bookingId)).totalPaidCents,57500)
+  assert.equal((await inspectBooking(bookingId)).history.length,3)
+  await assert.rejects(call(bookingCommand(bookingId,'reversal',{reverses:extra.operationId,reason:'Again'})),/already reversed/)
+})
+
+test('Unreconciled stays support safe edits, concurrent owners and conflicting calendar changes',async t=>{
+  const {db,night,stay}=await historicalFixtures(t)
+  const fields={guestName:'Historical guest',email:'',phone:'',guests:3,notes:'New note',
+    checkIn:'2026-01-01',checkOut:'2026-01-02',revision:null,editRevision:null}
+  const edit=(id,change={})=>bookingCommand(id,'editBooking',{...fields,...change})
+  await assert.rejects(call(edit('archive')),/confirmed/)
+  await assert.rejects(call(edit('old',{adjustment:{baseCents:10000,unit:'amount',
+    value:5000,zeroApproved:false,reason:'Attempt'}})),/Reconcile/)
+  await assert.rejects(call(edit('other')),/conflict/)
+  await assert.rejects(call(edit('old',{checkIn:'2025-01-01',checkOut:'2025-01-02'})),/overlap/)
+  assert.equal((await getDoc(night)).data().bookingId,'old')
+  const second='Nbzy0E5IpcaOlyX2W1deFSowOD93'
+  const race=await Promise.allSettled([call(edit('old')),call(edit('old',{notes:'Second owner'}),second)])
+  assert.equal(race.filter(row=>row.status==='fulfilled').length,1)
+  assert.match(race.find(row=>row.status==='rejected').reason.message,/changed/)
+  const saved=(await getDoc(stay)).data()
+  assert.equal(saved.financeRevision,undefined)
+  assert.equal((await inspectBooking('old')).paymentStatus,'unknown')
+  const clash={checkIn:'2033-06-03',checkOut:'2033-06-05'}
+  const competing=await Promise.allSettled([call(edit('old',{...clash,editRevision:saved.editRevision})),
+    call(edit('other',clash),second)])
+  assert.equal(competing.filter(row=>row.status==='fulfilled').length,1)
+  const winner=competing.find(row=>row.status==='fulfilled').value.bookingId
+  for(const day of ['03','04']) {
+    assert.equal((await getDoc(doc(db,'publicAvailability/2033-06-'+day))).data().bookingId,winner)
+  }
+  await call(historic('old',[received('20')]))
+  const history=await inspectBooking('old')
+  const current=(await getDoc(stay)).data()
+  await call(edit('old',{checkIn:current.checkIn,checkOut:current.checkOut,revision:history.revision,
+    editRevision:current.editRevision,adjustment:{baseCents:12050,unit:'amount',value:3000,
+      zeroApproved:false,reason:'Confirmed historical correction'}}))
+  const adjusted=await inspectBooking('old')
+  assert.equal(adjusted.agreement,null)
+  assert.equal(adjusted.agreedTotalCents,12050)
+  assert.equal(adjusted.totalPaidCents,2000)
+  assert.deepEqual(adjusted.history,history.history)
+})

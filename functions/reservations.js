@@ -1,3 +1,5 @@
+import {mailbox} from './email.js'
+import {revisedTerms} from './bookingEdit.js'
 import {schedule} from './documents.js'
 import {remainingDeposit} from './deposit.js'
 import {requireValid} from './ledger.js'
@@ -106,4 +108,67 @@ export async function cancel(tx, db, snapshot, account, current, audit) {
   tx.update(snapshot.ref, changes)
   if (current) tx.update(account, {cancelledAt: audit.recordedAt})
   return {cancelled: true}
+}
+
+export async function editBooking(tx,db,snapshot,account,current,command,audit) {
+  const stay = snapshot.data()
+  const {operationId,editRevision,revision,adjustment,checkIn,checkOut,guests,notes} = command
+  check(stay.status === 'confirmed' && !current?.cancelledAt, 'Only confirmed bookings can be edited.')
+  check((stay.editRevision ?? null) === editRevision && (current?.revision ?? null) === revision &&
+    (stay.financeRevision == null || stay.financeRevision === revision), 'Booking or payments changed. Reopen the editor.')
+  const details = {guestName:command.guestName.trim(),email:command.email.trim(),phone:command.phone.trim(),
+    notes,guests,checkIn,checkOut}
+  requireValid(!details.email || details.email === stay.email || mailbox(details.email),'Invalid contact email.')
+  const next = new Set(getBookedNights(checkIn,checkOut))
+  const changes = {...details,editRevision:operationId}
+  const ledger = {revision:operationId,editRevision:operationId,updatedAt:audit.recordedAt}
+  if (current) {
+    changes.financeRevision = operationId
+    // Keep an independently supplied billing identity separate from guest details.
+    if (current.customer) {
+      const customer = {...current.customer}
+      if (customer.name === stay.guestName) customer.name = details.guestName
+      if (customer.email === (stay.email ?? '')) customer.email = details.email
+      ledger.customer = customer
+    }
+  }
+  if (adjustment) {
+    check(current?.currency === 'ZAR' && (stay.currency == null || stay.currency === 'ZAR'),
+      'Reconcile the original ZAR agreement before adjusting it.')
+    const {baseCents,unit,value,zeroApproved} = adjustment
+    const revised = revisedTerms(current,baseCents,unit,value)
+    check(zeroApproved === revised.zeroApproved,'Explicit zero-deposit approval required.')
+    Object.assign(ledger,revised)
+    if (revised.agreedTotalCents !== current.agreedTotalCents) {
+      changes.agreedTotal = revised.agreedTotalCents / 100
+    }
+  }
+
+  if (stay.checkIn !== checkIn || stay.checkOut !== checkOut) {
+    const old = new Set(getBookedNights(stay.checkIn,stay.checkOut))
+    const days = [...new Set([...old,...next])]
+    const nights = await tx.getAll(...days.map(day=>db.doc('publicAvailability/'+day)))
+    check(nights.every(n=>old.has(n.id)
+      ? (!n.exists || (n.data().bookingId === snapshot.id && n.data().status === 'confirmed'))
+      : !n.exists),'Calendar conflict. No dates were changed.')
+    // Older confirmed stays may predate the public night index.
+    const stays = await tx.get(db.collection('bookings').where('checkIn','<',checkOut))
+    check(!stays.docs.some(doc=>doc.id !== snapshot.id && doc.data().status === 'confirmed' &&
+      doc.data().checkOut > checkIn),'Dates overlap another confirmed booking.')
+    for (const n of nights) {
+      if (!next.has(n.id) && n.exists) tx.delete(n.ref)
+      if (next.has(n.id) && !n.exists) tx.create(n.ref,{bookingId:snapshot.id,status:'confirmed'})
+    }
+    if ('nights' in stay) changes.nights = next.size
+  }
+
+  const before = (record,patch) => Object.fromEntries(Object.keys(patch).map(key=>[key,record[key] ?? null]))
+  tx.create(snapshot.ref.collection('edits').doc(operationId),{
+    ...audit,operationId,reason:adjustment?.reason.trim() ?? '',
+    before:before(stay,changes),after:changes,
+    ...(current ? {accountId:account.id,financialBefore:before(current,ledger),financialAfter:ledger} : {})
+  })
+  tx.update(snapshot.ref,changes)
+  if (current) tx.update(account,ledger)
+  return {bookingId:snapshot.id,editRevision:operationId}
 }

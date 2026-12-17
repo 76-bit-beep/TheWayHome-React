@@ -4,7 +4,7 @@ import {terms} from './pricing.js'
 import {authoritativeQuote} from './pricingStore.js'
 import {requirement, remainingDeposit} from './deposit.js'
 import {createHash, randomUUID} from 'node:crypto'
-import {confirm, cancel, manualRequest} from './reservations.js'
+import {confirm, cancel, manualRequest, editBooking} from './reservations.js'
 import {FieldValue} from 'firebase-admin/firestore'
 import {isDeepStrictEqual} from 'node:util'
 import {cents, historicalAmount, agreedCents, post, requireValid, summarize} from './ledger.js'
@@ -137,6 +137,7 @@ export function execute(db, command, actorUid) {
         totalRefundedCents: current.totalRefundedCents ?? 0,
         totalReceivedCents: current.totalPaidCents + (current.totalRefundedCents ?? 0),
         requiredDepositCents: current.requiredDepositCents ?? null,
+        depositUnit: current.depositUnit ?? (current.requiredDepositCents == null ? null : 'amount'),
         depositBps: current.depositBps ?? null, zeroApproved: current.zeroApproved === true,
         agreement: current.agreement ?? null,
         revision: current.revision ?? null
@@ -152,6 +153,9 @@ export function execute(db, command, actorUid) {
       const reconciliation = current.reconciliation
       return {...view, history, reconciliation:reconciliation ? {...reconciliation,
         recordedAt:reconciliation.recordedAt.toDate().toISOString()} : null}
+    }
+    if (type === 'editBooking') {
+      return finish(await editBooking(tx,db,snapshot,account,current,command,audit))
     }
     if (type === 'cancel') {
       check(!request, 'Select a confirmed reservation')

@@ -79,7 +79,8 @@ async function claim(db,event,action) {
       tx.update(ref,{state:'held',detail:'Delivery held. Check document and release.'})
       return null
     }
-    if(!action && (account.cancelledAt || account.totalPaidCents!==issued.totalPaidCents ||
+    if(!action && (account.cancelledAt || (account.editRevision ?? null)!==(issued.editRevision ?? null) ||
+      account.totalPaidCents!==issued.totalPaidCents ||
       (account.totalRefundedCents || 0)!==issued.totalRefundedCents)) {
       tx.update(ref,{state:'review',detail:'Booking or payments changed before delivery. Review the document.'})
       return null

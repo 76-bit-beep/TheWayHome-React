@@ -93,7 +93,21 @@ export function validate(data) {
     requireValid(typeof data.zeroApproved === 'boolean' && typeof data.reason === 'string'
       && data.reason.length <= 250, 'Invalid deposit approval')
   }
-  if (type === 'manual') {
+  if (type === 'editBooking') {
+    fields.push('revision','editRevision','guestName','email','phone','notes','guests','checkIn','checkOut','adjustment')
+    requireValid(source === 'bookings' && [data.revision,data.editRevision].every(v=>v===null || validId(v))
+      && Number.isInteger(data.guests) && data.guests >= 1 && data.guests <= 5 && validText(data.guestName),
+    'Invalid reservation or guest count')
+    for (const [key,max] of Object.entries({guestName:120,email:254,phone:40,notes:2000})) {
+      requireValid(typeof data[key] === 'string' && data[key].length <= max, 'Invalid guest details')
+    }
+    const change = data.adjustment
+    if (change !== undefined) {
+      requireValid(change && validText(change.reason) && typeof change.zeroApproved === 'boolean' &&
+        Object.keys(change).every(k=>['baseCents','unit','value','reason','zeroApproved'].includes(k)),
+      'A reason and approval are required for financial changes.')
+    }
+  } else if (type === 'manual') {
     fields.push('complimentary', 'version', 'method')
     requireValid(data.complimentary === (data.agreedTotal === 0), 'Explicit complimentary approval required')
     fields.push('guestName', 'email', 'phone', 'notes', 'guests', 'checkIn', 'checkOut',
