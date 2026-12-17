@@ -78,7 +78,7 @@ export async function confirm(tx, db, snapshot, account, current, command, audit
     : 'Dates no longer available. Payment remains recorded.')
   const booking = db.collection('bookings').doc()
   const {guestName, email, phone, guests, checkIn, checkOut, notes} = request
-  await schedule(tx,db,account,current,request,booking.id,command.operationId,audit,true)
+  await schedule(tx,db,account,current,request,booking.id,command.operationId,audit,'confirm')
   tx.create(booking, {...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}),guestName, email, phone, guests, checkIn, checkOut, notes,
     status: 'confirmed', source: request.source === 'manual' ? 'manual' : 'request',
     requestId: snapshot.id, accountId: account.id, originalQuotedTotal: request.quotedTotal ?? null,
@@ -144,10 +144,11 @@ export async function editBooking(tx,db,snapshot,account,current,command,audit) 
     }
   }
 
+  let nights = []
   if (stay.checkIn !== checkIn || stay.checkOut !== checkOut) {
     const old = new Set(getBookedNights(stay.checkIn,stay.checkOut))
     const days = [...new Set([...old,...next])]
-    const nights = await tx.getAll(...days.map(day=>db.doc('publicAvailability/'+day)))
+    nights = await tx.getAll(...days.map(day=>db.doc('publicAvailability/'+day)))
     check(nights.every(n=>old.has(n.id)
       ? (!n.exists || (n.data().bookingId === snapshot.id && n.data().status === 'confirmed'))
       : !n.exists),'Calendar conflict. No dates were changed.')
@@ -155,6 +156,11 @@ export async function editBooking(tx,db,snapshot,account,current,command,audit) 
     const stays = await tx.get(db.collection('bookings').where('checkIn','<',checkOut))
     check(!stays.docs.some(doc=>doc.id !== snapshot.id && doc.data().status === 'confirmed' &&
       doc.data().checkOut > checkIn),'Dates overlap another confirmed booking.')
+  }
+  if (adjustment && current.reference) {
+    await schedule(tx,db,account,{...current,...ledger},{...stay,...details},snapshot.id,operationId,audit,'editBooking',current)
+  }
+  if (nights.length) {
     for (const n of nights) {
       if (!next.has(n.id) && n.exists) tx.delete(n.ref)
       if (next.has(n.id) && !n.exists) tx.create(n.ref,{bookingId:snapshot.id,status:'confirmed'})

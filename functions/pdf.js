@@ -2,98 +2,190 @@ import {PDFDocument,StandardFonts,rgb,PageSizes} from 'pdf-lib'
 import {longDate,money} from './format.js'
 import {paymentHistory} from './paymentHistory.js'
 
-const ink = rgb(.12,.23,.23), moss = rgb(.26,.36,.29), clay = rgb(.60,.31,.19)
+const olive=rgb(.20,.26,.17), sage=rgb(.34,.40,.28), ink=rgb(.17,.18,.15)
+const cream=rgb(1,.994,.975), sand=rgb(.946,.925,.864), gold=rgb(.83,.74,.54)
+const rust=rgb(.54,.25,.14), white=rgb(1,1,1)
+const [width,height]=PageSizes.A4
+const left=38,right=width-left,span=right-left
+
+export function documentStatus(data) {
+  if(data.cancelled)return 'CANCELLED'
+  if(data.agreedTotalCents===0)return 'COMPLIMENTARY'
+  if(data.paymentStatus==='paid' && data.outstandingCents===0 &&
+    data.totalPaidCents===data.agreedTotalCents && data.agreedTotalCents>0)return 'PAID IN FULL'
+  if(data.totalRefundedCents && !data.totalPaidCents)return 'FULLY REFUNDED'
+  return data.totalPaidCents ? 'PART PAID' : 'UNPAID'
+}
+
 export async function renderPdf(data) {
-  const {business:b,customer:c,agreement:a,reference,issued,deadline} = data
-  const pdf = await PDFDocument.create()
-  pdf.setTitle(reference+' • '+b.name)
-  const regular = await pdf.embedFont(StandardFonts.Helvetica)
-  const bold = await pdf.embedFont(StandardFonts.HelveticaBold)
-  const title = await pdf.embedFont(StandardFonts.TimesRomanBold)
-  const supported = new Set(regular.getCharacterSet())
+  const {business:b,customer:c,guest=c,agreement:a,reference,issued,deadline,
+    agreedTotalCents:total,totalPaidCents:net,outstandingCents:due}=data
+  const status=documentStatus(data)
+  const title=data.stage==='deposit'?'Deposit confirmation'
+    :data.stage==='paid' && status==='PAID IN FULL'?'Final paid invoice'
+    :data.stage==='adjustment'?'Booking adjustment'
+    :data.event==='refund'?'Refund statement'
+    :data.stage==='correction'?'Payment correction':'Payment statement'
+  const pdf=await PDFDocument.create()
+  pdf.setTitle(reference+' - '+title+' - '+b.name)
+  const [regular,bold,serif,italic]=await Promise.all([
+    StandardFonts.Helvetica,StandardFonts.HelveticaBold,StandardFonts.TimesRoman,StandardFonts.TimesRomanItalic
+  ].map(font=>pdf.embedFont(font)))
+  const supported=new Set(regular.getCharacterSet())
+  const clean=value=>Array.from(String(value).replace(/\s+/g,' '),ch=>supported.has(ch.codePointAt(0))?ch:'?').join('')
   let page,y
-  function draw(value,x,at,size=10,font=regular,color=ink) {
-    page.drawText(value,{x,y:at,size,font,color})
+  function text(value,x,at,size=11,font=regular,color=ink,align='left',limit=span) {
+    const line=clean(value)
+    const w=font.widthOfTextAtSize(line,size)
+    if(w>limit)size*=limit/w
+    const offset=Math.min(w,limit)*(align==='right'?1:align==='center' ? 0.5 : 0)
+    page.drawText(line,{x:x-offset,y:at,size,font,color})
   }
-  function next() {
-    page = pdf.addPage(PageSizes.A4)
-    page.drawRectangle({x:0,y:767,width:596,height:75,color:moss})
-    const invoice = data.production && data.stage==='paid' && data.agreedTotalCents>0
-    draw(invoice ? 'Final invoice' : data.stage==='paid'?'Paid statement':'Deposit confirmation',42,797,23,title,rgb(1,.97,.90))
-    draw(reference,365,809,11,bold,rgb(1,.97,.90))
-    draw('Issued '+longDate(issued)+'   /   v'+data.version,365,788,10,regular,rgb(1,.97,.90))
-    if(data.ownerReview) draw('OWNER REVIEW  /  TEST ONLY  /  NO PAYMENT DUE',42,48,10,bold,clay)
-    draw(invoice ? 'Paid in full' : 'Payment record   /   Not a tax invoice',42,32,9,regular,moss)
-    draw('Page '+pdf.getPageCount(),505,32,9,bold,moss)
-    y=739
-  }
-  function room(height) { if(y-height<50) next() }
-  function line(text,amount=null,font=regular,size=10,color=ink) {
-    let row=''
-    const limit=amount===null ? 508 : 385
-    function flush(last) {
-      room(size+8)
-      draw(row,42,y,size,font,color)
-      if(last && amount!==null) {
-        const value=money(amount)
-        draw(value,551-font.widthOfTextAtSize(value,size),y,size,font,color)
+  function box(x,top,w,h,color) {page.drawRectangle({x,y:top-h,width:w,height:h,color})}
+  function wrap(value,limit,size=11,font=regular) {
+    const lines=[]
+    let line=''
+    for(const ch of clean(value)) {
+      if(font.widthOfTextAtSize(line+ch,size)>limit) {
+        const pos=line.lastIndexOf(' ')
+        const split=pos>line.length/2?pos:line.length
+        lines.push(line.slice(0,split))
+        line=line.slice(split).trimStart()
       }
-      y-=size+8
-      row=''
+      line+=ch
     }
-    for(const ch of String(text).replace(/\s+/g,' ')) {
-      const safe=supported.has(ch.codePointAt(0)) ? ch : '?'
-      if(font.widthOfTextAtSize(row+safe,size)>limit) flush(false)
-      row+=safe
-    }
-    flush(true)
+    return [...lines,line]
   }
-  function heading(label) {
-    room(72)
-    y-=21
-    page.drawLine({start:{x:42,y:y+14},end:{x:551,y:y+14},thickness:.6,color:clay})
-    line(label,null,bold,10,clay)
+  const footer=[
+    b.name+'   \u00b7   '+b.address,
+    'Landline: '+b.phone+'     /     Mobile / WhatsApp: '+b.mobile,
+    b.email+'     /     '+b.website
+  ].flatMap(s=>wrap(s,span,9.5))
+  const floor=70+footer.length*12
+  function next() {
+    page=pdf.addPage(PageSizes.A4)
+    box(0,height,width,height,cream)
+    box(0,height,width,88,olive)
+    box(0,height-88,width,2,gold)
+    text(b.name,left,794,27,serif,white,'left',245)
+    text('Self-Catering \u00b7 Vredenburg',left,773,12,italic,sand)
+    text(title,right,800,21,serif,white,'right',258)
+    text(reference+'   /   v'+data.version,right,778,11,bold,sand,'right',258)
+    text('Issued '+longDate(issued),left,728,10.5,regular,sage)
+    text(status,right,728,12,bold,olive,'right')
+    box(left,716,span,1,gold)
+    box(left,floor-10,span,.8,gold)
+    text('Thank you for choosing our home away from home.',width/2,floor-31,14,italic,olive,'center')
+    footer.forEach((s,i)=>text(s,width/2,floor-48-i*12,9.5,regular,sage,'center'))
+    text(data.sample?'FICTIONAL SAMPLE  /  NOT FOR PAYMENT':data.ownerReview?'OWNER REVIEW  /  TEST ONLY':
+      'Payment record  /  Not a tax invoice',left,18,8,bold,sage)
+    text('Page '+pdf.getPageCount(),right,18,9,regular,sage,'right')
+    y=688
+  }
+  function room(h) {if(y-h<floor)next()}
+  function heading(label,space=50) {
+    room(space)
+    text(label,left,y,17,serif,olive)
+    y-=20
+  }
+  function detail(value) {
+    for(const line of wrap(value,span)) {
+      room(15)
+      text(line,left,y)
+      y-=15
+    }
   }
   next()
-  line(b.name,null,title,19,moss)
-  line(b.address)
-  line([b.email,b.phone,b.mobile].join('   /   '))
-  if(a?.enabled && data.registration) line('VAT registration '+data.registration)
-  heading('BILLED TO')
-  line([c.name,c.email].filter(Boolean).join('   /   '),null,bold)
-  line(c.address || 'Billing address not supplied')
-  if(c.vat) line('Customer VAT number '+c.vat)
-  heading('THE COTTAGE')
+  heading('Your Stay')
   const nights=(Date.parse(data.checkOut)-Date.parse(data.checkIn))/86400000
-  line(longDate(data.checkIn)+' to '+longDate(data.checkOut)+'    /    '+nights+' nights    /    '+data.guests+' guests')
-  if(a?.enabled) {
-    line('Accommodation excluding VAT',a.netCents)
-    line('VAT '+a.bps/100+'% ('+a.method+' pricing)',a.vatCents)
+  text('The Cottage    /    '+data.guests+' guest'+(data.guests===1?'':'s')+'    /    '+nights+' night'+(nights===1?'':'s'),left,y,11,bold)
+  text('Booking '+(data.bookingId || reference),right,y,10,regular,sage,'right',265)
+  y-=23
+  text('Check-in   '+longDate(data.checkIn),left,y)
+  text('Check-out   '+longDate(data.checkOut),left+270,y)
+  y-=23
+  detail([guest.name,guest.phone,guest.email].filter(Boolean).join('   /   '))
+  if(c.name!==guest.name || c.email!==guest.email || c.address || c.vat) {
+    detail('Billed to: '+[c.name,c.email,c.address,c.vat && 'VAT '+c.vat].filter(Boolean).join('  /  '))
   }
-  line('Total accommodation cost',data.agreedTotalCents,bold,12)
-  if(data.requiredDepositCents!=null) line('Required deposit',data.requiredDepositCents)
-  heading('PAYMENT HISTORY')
-  for(const entry of paymentHistory(data)) {
-    if(y<95) { next(); heading('PAYMENT HISTORY CONTINUED') }
-    line([longDate(entry.day),entry.label,entry.method,entry.reference].filter(Boolean).join('   /   '),
-      entry.amountCents,regular,10,entry.amountCents<0 ? clay : ink)
+  if(a?.enabled && data.registration)detail('VAT registration: '+data.registration)
+  if(!a)detail('Historical VAT treatment unknown.')
+  y-=24
+  const charges=[],payments=[]
+  const quoted=data.quotedTotalCents ?? total
+  charges.push(['Accommodation',quoted])
+  if(quoted!==total)charges.push([quoted>total?'Agreed discount':'Price adjustment',total-quoted])
+  charges.push(['Agreed price',total])
+  if(a?.enabled)charges.push(['Excluding VAT',a.netCents],['VAT '+a.bps/100+'% ('+a.method+')',a.vatCents])
+  if(data.previousTotalCents!=null && data.previousTotalCents!==total)charges.push(['Previously agreed',data.previousTotalCents])
+  const entries=paymentHistory(data)
+  let deposit=0,additional=0,reversals=0
+  for(const entry of entries) {
+    if(entry.amountCents>0) {
+      const part=Math.max(0,entry.depositChange || 0)
+      deposit+=part
+      additional+=entry.amountCents-part
+    } else if(entry.type!=='refund')reversals+=entry.amountCents
   }
-  room(130)
-  heading('ACCOUNT SUMMARY')
-  line('Total received',data.totalPaidCents+data.totalRefundedCents)
-  if(data.totalRefundedCents) line('Refunds',-data.totalRefundedCents)
-  line('Outstanding balance',data.outstandingCents,bold,13,moss)
-  if(data.outstandingCents) {
-    line('Balance due '+longDate(deadline)+'    /    Payment reference '+reference,null,bold)
-    if(b.bank) {
-      heading('BANKING DETAILS')
-      line(b.bank+'   /   '+b.holder)
-      line(b.accountType+'   /   '+b.number+'   /   Branch '+b.branch)
+  if(data.previousDepositCents!=null && data.previousDepositCents!==data.requiredDepositCents)
+    payments.push(['Previous requirement',data.previousDepositCents])
+  if(data.requiredDepositCents!=null)payments.push(['Deposit required',data.requiredDepositCents])
+  payments.push(['Deposit received',deposit],['Additional payments',additional])
+  if(data.totalRefundedCents)payments.push(['Refunds',-data.totalRefundedCents])
+  if(reversals)payments.push(['Reversals',reversals])
+  const rows=Math.max(charges.length,payments.length)
+  room(128+rows*21)
+  text('Accommodation charges',left,y,16,serif,olive)
+  text('Payments',left+270,y,16,serif,olive)
+  y-=25
+  function amount(label,cents,x,at,strong=false) {
+    const font=strong?bold:regular
+    text(label,x,at,10.5,font,ink,'left',145)
+    text(money(cents),x+span-270,at,11,font,cents<0?rust:ink,'right',99)
+  }
+  for(const [items,x] of [[charges,left],[payments,left+270]]) {
+    items.forEach(([label,cents],i)=>amount(label,cents,x,y-21*i))
+  }
+  y-=21*rows
+  box(left,y+7,span,.65,gold)
+  y-=10
+  amount('Total accommodation cost',total,left,y,true)
+  amount('Total net payments received',net,left+270,y,true)
+  y-=12
+  box(left,y,span,36,sand)
+  text(data.cancelled?'Cancelled stay - ledger balance':'Outstanding balance',left+12,y-23,13,bold,olive)
+  text(money(due),right-12,y-24,17,bold,olive,'right')
+  y-=52
+  if(due && deadline && !data.cancelled)detail('Balance due '+longDate(deadline)+'    /    Payment reference '+reference)
+  y-=20
+  function table(continued=false) {
+    heading('Payment history'+(continued?' (continued)':''),68)
+    box(left,y+10,span,19,sand)
+    for(const [label,x] of [['DATE',left+6],['TRANSACTION',left+112],['METHOD',left+305],['AMOUNT',right-6]]) {
+      text(label,x,y-3,9,bold,olive,label==='AMOUNT'?'right':'left')
     }
+    y-=24
   }
-  room(62)
-  y-=14
-  line('Thank you for choosing '+b.name+'.',null,title,14,moss)
-  line(b.website)
+  table()
+  for(const entry of entries) {
+    const description=wrap(entry.label+(entry.reversed?' (reversed)':''),185,10.5)
+    if(entry.reference)description.push(...wrap(entry.reference,185,10.5))
+    const method=wrap(entry.method || '-',102,10.5)
+    const count=Math.max(description.length,method.length)
+    if(y-count*14-14<floor){next();table(true)}
+    text(longDate(entry.day)||'Unknown',left+6,y,10,regular,ink,'left',101)
+    description.forEach((line,i)=>text(line,left+112,y-i*14,10.5,regular,i?sage:ink))
+    method.forEach((line,i)=>text(line,left+305,y-i*14,10.5))
+    text(money(entry.amountCents),right-6,y,10.5,bold,entry.amountCents<0?rust:ink,'right',96)
+    y-=count*14+14
+    box(left,y+16,span,.45,gold)
+  }
+  if(!entries.length)detail('No payments recorded.')
+  if(due && !data.cancelled && b.bank && b.holder && b.number && b.accountType && b.branch) {
+    y-=10
+    heading('Banking details',75)
+    detail(b.bank+'   /   '+b.holder)
+    detail(b.accountType+'   /   '+b.number+'   /   Branch '+b.branch)
+  }
   return pdf.save()
 }

@@ -6,7 +6,7 @@ import process from 'node:process'
 import {randomUUID} from 'node:crypto'
 import {deadline,defaults,overdue,today} from '../functions/business.js'
 import {sample} from './sampleInvoice.mjs'
-import {renderPdf} from '../functions/pdf.js'
+import {renderPdf,documentStatus} from '../functions/pdf.js'
 import {generate,documents} from '../functions/documents.js'
 import {execute} from '../functions/store.js'
 import {changePricing} from '../functions/pricingStore.js'
@@ -114,4 +114,13 @@ test('Rendering failure preserves confirmation, retry freezes the original ledge
   await execute(db,{...request,sourceId:free,type:'confirm',operationId:approval,complimentary:true},actor)
   await generate(db,approval)
   assert.equal((await db.collection('emailQueue').get()).size,before)
+})
+
+test('Paid designation requires positive agreed value, exact settlement and a paid ledger status',()=>{
+  const data={...sample('paid'),paymentStatus:'paid'}
+  assert.equal(documentStatus(data),'PAID IN FULL')
+  for(const patch of [{paymentStatus:'unpaid'},{totalPaidCents:0},{outstandingCents:1},
+    {cancelled:true},{agreedTotalCents:0,totalPaidCents:0,paymentStatus:'complimentary'}]) {
+    assert.notEqual(documentStatus({...data,...patch}),'PAID IN FULL')
+  }
 })

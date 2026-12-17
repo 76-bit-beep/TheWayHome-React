@@ -12,7 +12,8 @@ const jobRef = (db,id) => db.collection('documentJobs').doc(id)
 const documentRef = (db,id) => db.collection('issuedDocuments').doc(id)
 
 // The payment ledger is append-only. The commit timestamp bounds the history on every retry.
-export async function schedule(tx,db,account,current,stay,bookingId,operationId,audit,confirming) {
+export async function schedule(tx,db,account,current,stay,bookingId,operationId,audit,event,previous=null) {
+  const confirming = event === 'confirm'
   const business = await settings(tx,db)
   const production = productionStore(db)
   if (production) {
@@ -34,23 +35,30 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
     tx.create(db.doc('invoices/'+reference),{accountId:account.id,bookingId,...audit})
     tx.update(account,{reference,deadline:due,customer,...(production ? {productionBooking:true} : {})})
   }
-  const paid = current.outstandingCents === 0
-  if (!paid && !current.totalPaidCents) return
+  const paid = current.paymentStatus === 'paid' && current.outstandingCents === 0 && current.agreedTotalCents > 0 &&
+    current.totalPaidCents === current.agreedTotalCents && !current.cancelledAt
   const version = (current.documentVersion ?? 0)+1
-  const stage = paid ? 'paid' : 'deposit'
+  const stage = paid && (confirming || event === 'payment') ? 'paid'
+    : confirming && current.totalPaidCents ? 'deposit'
+    : event === 'refund' || event === 'reversal' ? 'correction'
+    : previous ? 'adjustment' : 'statement'
   const {checkIn,checkOut,guests} = stay
   const {agreedTotalCents,totalPaidCents,outstandingCents} = current
-  const delivery={eventId:reference+'-'+stage+'-v'+version,to:customer.email,bcc:paid ? business.copy : null}
+  const delivery={eventId:reference+'-'+stage+'-v'+version,to:customer.email,bcc:stage==='paid' ? business.copy : null}
   // Earlier versions may predate the delivery queue.
   let finalEmailEvent=current.finalEmailEvent
-  if(paid && !confirming && current.documentVersion && !finalEmailEvent) {
+  if(stage==='paid' && !confirming && current.documentVersion && !finalEmailEvent) {
     const earlier=await tx.get(db.collection('documentJobs').where('reference','==',reference))
     finalEmailEvent=earlier.docs.find(d=>d.data().stage==='paid')?.data().delivery.eventId
   }
-  if (!production || (!current.reconciliation && (confirming || current.productionBooking))) {
+  if (['deposit','paid'].includes(stage) && !current.reconciliation && (!production || confirming || current.productionBooking)) {
     enqueue(tx,db,account,{...current,finalEmailEvent},operationId,delivery,paid)
   }
   tx.create(jobRef(db,operationId),{...audit,...(production ? {production:true} : {}),...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}),version,stage,reference,accountId:account.id,
+    event,bookingId,paymentStatus:current.paymentStatus,cancelled:!!current.cancelledAt,
+    guest:{name:stay.guestName ?? customer.name,email:stay.email ?? '',phone:stay.phone ?? ''},
+    quotedTotalCents:Math.round((stay.originalQuotedTotal ?? stay.quotedTotal ?? agreedTotalCents/100)*100),
+    previousTotalCents:previous?.agreedTotalCents ?? null,previousDepositCents:previous?.requiredDepositCents ?? null,
     editRevision:current.editRevision ?? null,
     business,customer,checkIn,checkOut,guests,deadline:due,agreement:current.agreement ?? null,
     registration:current.registration || '',requiredDepositCents:current.requiredDepositCents ?? null,
@@ -98,19 +106,25 @@ export async function generate(db,id,render = renderPdf) {
 async function list(db) {
   const [refs,jobs] = await Promise.all([db.collection('invoices').get(),db.collection('documentJobs').get()])
   const documents = await Promise.all(jobs.docs.map(async doc => {
-    const {reference,version,stage,recordedAt} = doc.data()
+    const {reference,version,stage,recordedAt,agreedTotalCents,totalPaidCents,requiredDepositCents,totalRefundedCents} = doc.data()
     const issued = (await documentRef(db,doc.id).get()).data()
     const status = issued ? 'Ready' : (await db.doc('documentFailures/'+doc.id).get()).exists ? 'Failed' : 'Pending'
-    return {id:doc.id,reference,version,stage,status,email:await emailStatus(db,doc.data().delivery.eventId),date:today(recordedAt.toMillis()),hash:issued?.hash ?? ''}
+    return {id:doc.id,reference,version,stage,status,agreedTotalCents,totalPaidCents,requiredDepositCents,totalRefundedCents,email:await emailStatus(db,doc.data().delivery.eventId),date:today(recordedAt.toMillis()),hash:issued?.hash ?? ''}
   }))
   return Promise.all(refs.docs.map(async doc => {
     const {accountId,bookingId} = doc.data()
     const a = (await db.collection('bookingAccounts').doc(accountId).get()).data()
     const balance = a.cancelledAt ? 0 : a.outstandingCents
-    return {reference:doc.id,bookingId,customer:a.customer,total:a.agreedTotalCents,received:a.totalPaidCents,
-      balance,status:a.cancelledAt ? 'Cancelled' : a.paymentStatus.replaceAll('_',' '),
+    const versions=documents.filter(d=>d.reference===doc.id).sort((a,b)=>a.version-b.version)
+    const latest=versions.at(-1)
+    const current=latest && latest.version===a.documentVersion && latest.agreedTotalCents===a.agreedTotalCents &&
+      latest.totalPaidCents===a.totalPaidCents && latest.requiredDepositCents===(a.requiredDepositCents ?? null) &&
+      latest.totalRefundedCents===(a.totalRefundedCents ?? 0)
+    return {reference:doc.id,bookingId,latestId:current ? latest.id : null,customer:a.customer,total:a.agreedTotalCents,received:a.totalPaidCents,
+      balance,status:a.cancelledAt ? 'Cancelled' : a.paymentStatus==='paid' && balance===0 && a.totalPaidCents===a.agreedTotalCents && a.agreedTotalCents>0 ? 'PAID IN FULL'
+        : a.totalRefundedCents && !a.totalPaidCents ? 'Fully refunded' : a.paymentStatus.replaceAll('_',' '),
       deadline:a.deadline,overdue:overdue(a.deadline,balance),refunded:a.totalRefundedCents || 0,
-      documents:documents.filter(d=>d.reference===doc.id).sort((a,b)=>a.version-b.version)}
+      documents:versions}
   }))
 }
 export async function documents(db,command,actorUid) {

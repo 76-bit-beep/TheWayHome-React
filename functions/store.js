@@ -204,6 +204,10 @@ export function execute(db, command, actorUid) {
       const change = validatedDeposit(current.agreedTotalCents, command)
       const hasHistory = !(await tx.get(payments.limit(1))).empty
       check(!hasHistory || command.reason.trim(), 'An audit reason is required')
+      if (!request && current.reference) {
+        await schedule(tx,db,account,{...current,...change,
+          agreement:current.agreement ? {...current.agreement,...change} : null},record,sourceId,operationId,audit,type,current)
+      }
       tx.create(account.collection('depositChanges').doc(operationId), {
         ...audit, previousCents: current.requiredDepositCents ?? null,
         previousBps: current.depositBps ?? null, ...change, reason: command.reason.trim(),
@@ -258,7 +262,7 @@ export function execute(db, command, actorUid) {
         original = (await tx.get(payments.doc(command.reverses))).data()
         const marker = account.collection('reversals').doc(command.reverses)
         check(!(await tx.get(marker)).exists, 'Payment already reversed')
-        tx.create(marker, {operationId, ...audit})
+        referenceMarker = marker
       }
       const entry = post(current, command, original)
       summary = entry.summary
@@ -268,8 +272,8 @@ export function execute(db, command, actorUid) {
         const confirmed = await confirm(tx, db, snapshot, account, {...current, ...summary}, command, audit)
         summary = {...summary, ...confirmed}
       }
-      if (!request && current.reference && type === 'payment' && summary.outstandingCents === 0) {
-        await schedule(tx,db,account,{...current,...summary},record,sourceId,operationId,audit,false)
+      if (!request && current.reference) {
+        await schedule(tx,db,account,{...current,...summary},record,sourceId,operationId,audit,type)
       }
       if (referenceMarker) tx.create(referenceMarker, {operationId, ...audit})
       tx.create(payments.doc(operationId), {...command, ...audit, ...entry})

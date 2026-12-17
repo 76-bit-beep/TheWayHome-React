@@ -5,7 +5,10 @@ import {finance} from '../utils/adminFinance.js'
 import {zar} from '../utils/zar.js'
 import {AdminAccordion,Option} from './AdminAccordion.jsx'
 
-function PdfActions({document:doc,reference,refresh}) {
+const titles = {deposit:'Deposit confirmation',paid:'Final paid invoice',statement:'Updated payment statement',
+  correction:'Payment correction statement',adjustment:'Booking adjustment statement'}
+
+function PdfActions({document:doc,reference,refresh,latest}) {
   const [url,setUrl]=useState('')
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
@@ -34,7 +37,7 @@ function PdfActions({document:doc,reference,refresh}) {
     finally {setBusy(false)}
   }
   return <section className="invoice-version">
-    <strong>{doc.stage==='paid'?(productionFinance?'Final invoice':'Paid statement'):'Deposit confirmation'} · v{doc.version}</strong>
+    <strong>{latest?'Latest document':'Previous document'} &middot; {titles[doc.stage]} &middot; v{doc.version}</strong>
     <p>{doc.date} · {doc.status}</p>
     {doc.status==='Ready'?<>
       <button disabled={busy} onClick={()=>url?setUrl(''):run('view')}>{url?'Close PDF':'View PDF'}</button>
@@ -56,13 +59,21 @@ export default function Invoices({style,bookings}) {
   function refresh(){setVersion(v=>v+1)}
   useEffect(()=>{
     if(!open)return
-    let active=true
-    finance({type:'invoices'}).then(data=>{
-      if(!active)return
-      setRows(data.sort((a,b)=>b.reference.localeCompare(a.reference)))
-      setMessage(data.length?'':'No invoices yet.')
-    }).catch(e=>{if(active)setMessage(e.message)})
-    return ()=>{active=false}
+    let active=true, timer
+    // The booking snapshot can arrive before the immutable PDF and its delivery attempt.
+    async function read(attempt=0) {
+      try {
+        const data=await finance({type:'invoices'})
+        if(!active)return
+        setRows(data.sort((a,b)=>b.reference.localeCompare(a.reference)))
+        setMessage(data.length?'':'No invoices yet.')
+        const pending=data.some(row=>row.documents.some(doc=>doc.id===row.latestId &&
+          (doc.status==='Pending' || (doc.status==='Ready' && ['awaiting','queued','processing'].includes(doc.email?.state)))))
+        if(pending && attempt<18) timer=setTimeout(()=>read(attempt+1),Math.min(500*2**attempt,4000))
+      } catch(e) { if(active)setMessage(e.message) }
+    }
+    read()
+    return ()=>{active=false; clearTimeout(timer)}
   },[open,version,bookings])
   const matches=rows.filter(row=>(row.reference+' '+row.customer.name).toLowerCase().includes(query.trim().toLowerCase()))
   return <details className="admin-advanced invoices" style={style} onToggle={event=>setOpen(event.currentTarget.open)}>
@@ -73,12 +84,13 @@ export default function Invoices({style,bookings}) {
     <p role="status">{message || (rows.length && !matches.length?'No matching invoices.':'')}</p>
     <AdminAccordion>{matches.map(row=><Option key={row.reference} title={(import.meta.env.MODE === 'owner-review' ? 'TEST · ' : '')+row.reference+' · '+row.customer.name}
       summary={<>
-        Total {zar(row.total)} · Net received {zar(row.received)} · Outstanding {zar(row.balance)}
+        Current total {zar(row.total)} · Net received {zar(row.received)} · Outstanding {zar(row.balance)}
         <br/>{row.status} {row.balance>0 && ' · Due '+row.deadline} {row.overdue && <strong className="overdue">Overdue</strong>}
       </>}>
       {row.refunded>0 && <p>Refunded {zar(row.refunded)} · Review any credit adjustment separately.</p>}
       {!row.documents.length && <p>No payment document prepared.</p>}
-      {row.documents.map(doc=><PdfActions key={doc.id} document={doc} reference={row.reference} refresh={refresh}/>)}
+      {!!row.documents.length && !row.latestId && <p>Earlier documents do not reflect the current balance. Use the summary above.</p>}
+      {[...row.documents].reverse().map(doc=><PdfActions key={doc.id+'-'+row.latestId} latest={doc.id===row.latestId} document={doc} reference={row.reference} refresh={refresh}/>)}
     </Option>)}</AdminAccordion>
   </details>
 }

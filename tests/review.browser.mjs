@@ -202,18 +202,22 @@ try {
   await row.getByText('Full payment received').waitFor()
   await p.locator('.invoices > summary').click()
   await p.locator('.invoices').getByRole('button',{name:/TEST-TWH-/}).click()
-  await p.locator('.invoices').getByText(/Paid statement/).waitFor()
+  await p.locator('.invoices').getByText(/Latest document.*Final paid invoice/).waitFor()
   const download=p.waitForEvent('download')
-  await p.getByText('Download PDF').last().click()
-  assert.match((await download).suggestedFilename(),/^TEST-TWH-.*-v2.pdf$/)
-  await p.getByText('View PDF').last().click()
+  await p.getByText('Download PDF').first().click()
+  assert.match((await download).suggestedFilename(),/^TEST-TWH-.*-v4.pdf$/)
+  await p.getByText('View PDF').first().click()
   await p.locator('.invoices iframe').waitFor()
   const issued=await review.collection('issuedDocuments').get()
-  assert.equal(issued.size,2)
+  assert.equal(issued.size,4)
   for(const doc of issued.docs) {
     assert.equal(doc.data().ownerReview,true)
     assert.equal(doc.data().actorUid,uid)
     const event=await review.doc('emailQueue/'+doc.data().delivery.eventId).get()
+    if(doc.data().stage==='adjustment') {
+      assert.equal(event.exists,false)
+      continue
+    }
     const capture=await event.ref.collection('attempts').doc(event.data().attempt).collection('capture').doc('0').get()
     const mime=capture.data().bytes.toString()
     assert.ok(mime.includes('text/html') && mime.includes('text/plain'))

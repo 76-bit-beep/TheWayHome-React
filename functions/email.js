@@ -42,7 +42,7 @@ export function message(doc,bytes,to=doc.delivery.to) {
     if(b.bank) sections.push(['Banking details:', 'Bank: '+b.bank,'Account holder: '+b.holder,
       'Account number: '+b.number,'Account type: '+b.accountType,'Branch code: '+b.branch,'Payment reference: '+reference])
   }
-  sections.push([paid?(doc.production?'Your final paid invoice is attached for your records.':'Your final paid statement is attached for your records.'):'Your deposit confirmation is attached for your records.'],
+  sections.push([paid?'Your final paid invoice is attached for your records.':'Your deposit confirmation is attached for your records.'],
     ['We look forward to welcoming you to The Way Home.'],['Kind regards,','The Way Home'],
     [b.address,b.email,b.phone,b.mobile,b.website])
   const text=sections.map(lines=>lines.join('\n')).join('\n\n')

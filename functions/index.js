@@ -130,7 +130,7 @@ async function handle({auth,data}, mode) {
     }
     validate(data)
     const result = await execute(database, data, auth.uid)
-    if (data.type === 'confirm' || data.type === 'payment') {
+    if (['confirm','payment','refund','reversal','configure','editBooking'].includes(data.type)) {
       // The ledger commit is final. A failed or interrupted job remains recoverable.
       try { await generate(database,data.operationId) } catch { /* Retry from Invoices */ }
     }

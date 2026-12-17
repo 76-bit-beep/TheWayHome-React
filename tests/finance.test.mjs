@@ -652,20 +652,20 @@ test('Private business settings, frozen terms and atomic invoice lifecycle',asyn
   const pay = amount=>call({...payment(amount),source:'bookings',sourceId:booked.bookingId})
   await pay('100')
   assert.equal((await refreshed()).documents[0].email.history.length,2)
-  assert.equal((await list()).find(r=>r.reference===row.reference).documents.length,1)
+  assert.equal((await list()).find(r=>r.reference===row.reference).documents.length,2)
   await pay('460')
   const paid = (await list()).find(r=>r.reference===row.reference)
   assert.equal(paid.balance,0)
-  assert.equal(paid.documents[1].email.state,'captured')
-  assert.equal(paid.documents[1].email.bcc,values.copy)
-  assert.deepEqual(paid.documents.map(d=>d.stage),['deposit','paid'])
+  assert.equal(paid.documents[2].email.state,'captured')
+  assert.equal(paid.documents[2].email.bcc,values.copy)
+  assert.deepEqual(paid.documents.map(d=>d.stage),['deposit','statement','paid'])
   assert.ok(paid.documents.every(d=>d.status==='Ready' && d.hash.length===64))
   await call(refund(booked.bookingId,(await inspectBooking(booked.bookingId)).revision,'100'))
   assert.equal(await pdf(),original)
   assert.equal((await list()).find(r=>r.reference===row.reference).balance,10000)
-  assert.equal((await refreshed()).documents.length,2)
+  assert.equal((await refreshed()).documents.length,4)
   await pay('100')
-  const later=(await refreshed()).documents[2].email
+  const later=(await refreshed()).documents[4].email
   assert.equal(later.state,'review')
   assert.deepEqual(later.history,[])
   await call(historic('old'))
@@ -838,4 +838,90 @@ test('Unreconciled stays support safe edits, concurrent owners and conflicting c
   assert.equal(adjusted.agreedTotalCents,12050)
   assert.equal(adjusted.totalPaidCents,2000)
   assert.deepEqual(adjusted.history,history.history)
+})
+
+test('R4,000 ledger keeps original PDFs and advances the current document on every financial change',async t=>{
+  const env=await initializeTestEnvironment({projectId,firestore:{
+    host:'127.0.0.1',port:8081,rules:readFileSync('firestore.finance.rules','utf8')
+  }})
+  t.after(()=>env.cleanup())
+  await env.clearFirestore()
+  const {version}=await call({type:'standard',rate:550,operationId:randomUUID(),version:null})
+  const id=randomUUID()
+  const details={guestName:'Example',email:'guest@example.test',phone:'12345',notes:'',
+    guests:2,checkIn:'2034-05-01',checkOut:'2034-05-05'}
+  const request={source:'bookingRequests',sourceId:id}
+  await call({...details,...request,operationId:id,type:'manual',version,agreedTotal:4000,
+    originalQuotedTotal:4400,unit:'percentage',value:5000,zeroApproved:false,reason:'',complimentary:false})
+  const initial=await call({...request,type:'inspect',operationId:randomUUID()})
+  assert.deepEqual([initial.totalPaidCents,initial.outstandingCents],[0,400000])
+  const deposit={...payment('2000'),sourceId:id,confirmBooking:true,shortcut:'deposit'}
+  const {bookingId}=await call(deposit)
+  const list=()=>call({operationId:randomUUID(),type:'invoices'})
+  const readPdf=async id=>(await call({operationId:randomUUID(),type:'getPdf',id})).pdf
+  const receipts=[]
+  const versions=[]
+  let reference
+  async function check(command,stage,paid,balance,emailState) {
+    const reply=await call(command)
+    assert.deepEqual(await call(command),reply)
+    const rows=await list()
+    assert.equal(rows.length,1)
+    const [row]=rows
+    reference ??= row.reference
+    assert.equal(row.reference,reference)
+    const doc=row.documents.at(-1)
+    assert.equal(doc.version,versions.length+1)
+    assert.equal(row.latestId,command.operationId)
+    assert.equal(doc.id,row.latestId)
+    assert.equal(doc.status,'Ready')
+    assert.equal(doc.stage,stage)
+    assert.equal(doc.email?.state,emailState)
+    assert.equal(row.status==='PAID IN FULL',balance===0)
+    assert.deepEqual([row.received,row.balance],[paid*100,balance*100])
+    assert.deepEqual([doc.totalPaidCents,doc.agreedTotalCents],[paid*100,(paid+balance)*100])
+    const bytes=await readPdf(doc.id)
+    versions.push({id:doc.id,bytes,date:doc.date,hash:doc.hash})
+    if(emailState==='captured')receipts.push({doc,bytes})
+    return doc
+  }
+  await check(deposit,'deposit',2000,2000,'captured')
+  const pay=amount=>({...payment(amount),source:'bookings',sourceId:bookingId})
+  const extra=pay('1000')
+  await check(extra,'statement',3000,1000)
+  await check({...pay('1000'),shortcut:'full'},'paid',4000,0,'captured')
+  const revision=async()=>(await inspectBooking(bookingId)).revision
+  await check(refund(bookingId,await revision(),'500'),'correction',3500,500)
+  await check(bookingCommand(bookingId,'reversal',{reverses:extra.operationId,reason:'Correction'}),
+    'correction',2500,1500)
+  await check(pay('1500'),'paid',4000,0,'review')
+  await check(refund(bookingId,await revision(),'4000'),'correction',0,4000)
+  const changed=await check(bookingCommand(bookingId,'configure',{unit:'amount',value:50000,
+    zeroApproved:false,reason:'Approved',revision:await revision()}),'adjustment',0,4000)
+  assert.equal(changed.requiredDepositCents,50000)
+  const edited=await check(bookingCommand(bookingId,'editBooking',{...details,revision:await revision(),
+    editRevision:null,adjustment:{baseCents:360000,unit:'percentage',value:5000,
+      zeroApproved:false,reason:'Approved reduction'}}),'adjustment',0,3600)
+  assert.equal(edited.requiredDepositCents,180000)
+  const [row]=await list()
+  assert.equal(row.documents.length,versions.length)
+  for(const [index,doc] of row.documents.entries()) {
+    assert.deepEqual({id:doc.id,date:doc.date,hash:doc.hash,bytes:await readPdf(doc.id)},versions[index])
+  }
+  await env.withSecurityRulesDisabled(async context=>{
+    const db=context.firestore()
+    assert.equal((await getDocs(collection(db,'emailQueue'))).size,3)
+    assert.equal((await getDocs(collection(db,'issuedDocuments'))).size,9)
+    for(const {doc:version,bytes} of receipts) {
+      const issued=(await getDoc(doc(db,'issuedDocuments',version.id))).data()
+      assert.equal(issued.quotedTotalCents,440000)
+      assert.equal(issued.bookingId,bookingId)
+      assert.equal(issued.guest.phone,'12345')
+      const queue=doc(db,'emailQueue',issued.delivery.eventId)
+      const attempts=await getDocs(collection(queue,'attempts'))
+      assert.equal(attempts.size,1)
+      const mime=(await getDoc(doc(attempts.docs[0].ref,'capture','0'))).data().bytes.toUint8Array()
+      assert.ok(Buffer.from(mime).toString().replace(/\s/g,'').includes(bytes))
+    }
+  })
 })
