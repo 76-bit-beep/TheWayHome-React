@@ -1,3 +1,4 @@
+import {productionStore} from './productionMail.js'
 import {attachment,enqueue,ready,processEmail,status as emailStatus} from './delivery.js'
 import {createHash} from 'node:crypto'
 import {Buffer} from 'node:buffer'
@@ -13,6 +14,12 @@ const documentRef = (db,id) => db.collection('issuedDocuments').doc(id)
 // The payment ledger is append-only. The commit timestamp bounds the history on every retry.
 export async function schedule(tx,db,account,current,stay,bookingId,operationId,audit,confirming) {
   const business = await settings(tx,db)
+  const production = productionStore(db)
+  if (production) {
+    requireValid(business !== defaults,'Save the approved business settings before issuing invoices.','failed-precondition')
+    validateSettings(business)
+    requireValid(!current.agreement?.enabled || /^4\d{9}$/.test(current.registration),'VAT registration missing')
+  }
   const day = today()
   let reference = current.reference
   const due = current.deadline ?? deadline(stay.checkIn,business.days,day)
@@ -25,7 +32,7 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
     reference = (db.databaseId === 'owner-review' ? 'TEST-' : '')+business.prefix+'-'+year+'-'+String(last+1).padStart(4,'0')
     tx.set(counter,{last:last+1})
     tx.create(db.doc('invoices/'+reference),{accountId:account.id,bookingId,...audit})
-    tx.update(account,{reference,deadline:due,customer})
+    tx.update(account,{reference,deadline:due,customer,...(production ? {productionBooking:true} : {})})
   }
   const paid = current.outstandingCents === 0
   if (!paid && !current.totalPaidCents) return
@@ -40,8 +47,10 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
     const earlier=await tx.get(db.collection('documentJobs').where('reference','==',reference))
     finalEmailEvent=earlier.docs.find(d=>d.data().stage==='paid')?.data().delivery.eventId
   }
-  enqueue(tx,db,account,{...current,finalEmailEvent},operationId,delivery,paid)
-  tx.create(jobRef(db,operationId),{...audit,...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}),version,stage,reference,accountId:account.id,
+  if (!production || (!current.reconciliation && (confirming || current.productionBooking))) {
+    enqueue(tx,db,account,{...current,finalEmailEvent},operationId,delivery,paid)
+  }
+  tx.create(jobRef(db,operationId),{...audit,...(production ? {production:true} : {}),...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}),version,stage,reference,accountId:account.id,
     business,customer,checkIn,checkOut,guests,deadline:due,agreement:current.agreement ?? null,
     registration:current.registration || '',requiredDepositCents:current.requiredDepositCents ?? null,
     agreedTotalCents,totalPaidCents,outstandingCents,totalRefundedCents:current.totalRefundedCents ?? 0,

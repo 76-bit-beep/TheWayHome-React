@@ -594,7 +594,7 @@ const handleDeleteReservation = async (booking) => {
         </button>
       </header>
       {financeEnabled && <p role="status" className="admin-notice">
-        {productionFinance ? (notice || 'Email delivery disabled') : <>
+        {productionFinance ? (notice || 'See Invoices for delivery status') : <>
           {ownerReview ? 'Owner review · TEST bookings and invoices only · No emails sent' : 'Local payment sandbox'} · {notice || (ownerReview ? 'Use sample data' : 'Emulator data only')}
         </>}
       </p>}
@@ -807,7 +807,7 @@ const handleDeleteReservation = async (booking) => {
           })}
         </div>
 
-        <div style={{
+        <div aria-label="Calendar legend" role="group" style={{
           display: 'flex',
           gap: '20px',
           flexWrap: 'wrap',
@@ -815,12 +815,9 @@ const handleDeleteReservation = async (booking) => {
           fontSize: '14px'
         }}>
           {[
-            ['#eeeeee', 'Past dates'],
             ['#dcfce7', 'Available'],
             ['#fecaca', 'Confirmed'],
-            ['#fde68a', 'Pending'],
-            ['#e2e8f0', 'Unknown'],
-            ['#2563eb', 'Today (outline)']
+            ['#fde68a', 'Pending']
           ].map(([color, label]) => (
             <span key={label} style={{display:'inline-flex', alignItems:'center', gap:'6px'}}>
               <span aria-hidden="true" style={{width:'14px', height:'14px', background:color, border:'1px solid #b7c8d5', borderRadius:'3px'}} />

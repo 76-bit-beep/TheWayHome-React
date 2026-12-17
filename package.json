@@ -18,6 +18,7 @@
     "test:local": "node tests/run-local.mjs",
     "dev": "vite",
     "build": "vite build",
+    "build:live": "vite build --mode live",
     "lint": "eslint .",
     "preview": "vite preview"
   },

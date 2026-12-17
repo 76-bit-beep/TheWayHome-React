@@ -4,7 +4,7 @@ import {requireValid} from './ledger.js'
 export const defaults = {
   name:'The Way Home', address:'No. 1 Ibis Street, Vredenburg, 7380, South Africa',
   email:'info@thewayhome.co.za', phone:'+27 22 713 3134', mobile:'+27 72 375 6637',
-  website:'https://www.thewayhome.co.za/', bank:'', holder:'', number:'', accountType:'', branch:'',
+  website:'https://thewayhome.co.za/', bank:'', holder:'', number:'', accountType:'', branch:'',
   depositBps:defaultDepositBps, days:7, prefix:'TWH', copy:'info@thewayhome.co.za'
 }
 

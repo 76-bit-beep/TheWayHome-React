@@ -10,7 +10,6 @@ export async function capture(mail) {
   return {state:'captured',mime:result.message}
 }
 
-// Resolve only in a future approved backend worker, using a secret manager.
 export function smtpOptions(config) {
   const {SMTP_HOST:host,SMTP_PORT:port,SMTP_TLS:tls,SMTP_USER:user,SMTP_SECRET:pass,
     SMTP_FROM:from,SMTP_REPLY_TO:replyTo}=config
@@ -22,8 +21,6 @@ export function smtpOptions(config) {
     tls:{rejectUnauthorized:true,minVersion:'TLSv1.2'},auth:{user,pass},logger:false,debug:false}
 }
 
-// No live SMTP client is constructed in this build. The adapter takes an injected
-// sendMail implementation so all failure paths can be exercised offline.
 export function smtpAdapter(config,client) {
   smtpOptions(config)
   return async mail=>{

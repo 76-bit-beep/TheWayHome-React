@@ -81,6 +81,16 @@ async function open(width) {
   await page.goto(origin,{waitUntil:'domcontentloaded'})
   return page
 }
+async function verifyLegend(page,selector,labels) {
+  const legend=page.locator(selector)
+  for(const width of [375,1440]) {
+    await page.setViewportSize({width,height:900})
+    await legend.scrollIntoViewIfNeeded()
+    assert.deepEqual((await legend.locator(':scope > span').allInnerTexts()).map(s=>s.trim()),labels)
+    const box=await legend.boundingBox()
+    assert.ok(box && box.width>0 && box.height>0 && box.x>=0 && box.x+box.width<=width+1)
+  }
+}
 const p=await open(1440)
 const click=name=>p.getByRole('button',{name,exact:true}).click()
 const panel=p.locator('.payments:visible')
@@ -93,6 +103,7 @@ async function payment(name,amount) {
   await dialog.waitFor({state:'hidden'})
 }
 try {
+  await verifyLegend(p,'.calendar-legend',['Available','Unavailable'])
   await p.getByText('Admin Login',{exact:true}).click()
   await p.locator('#admin-email').fill('other@example.test')
   await p.locator('#admin-password').fill(password)
@@ -102,6 +113,11 @@ try {
   await p.locator('#admin-email').fill(email)
   await p.locator('#admin-password').fill(password)
   await click('Sign In')
+  await click('Availability Calendar')
+  await verifyLegend(p,'[aria-label="Calendar legend"]',['Available','Confirmed','Pending'])
+  assert.equal(await p.locator('#admin-availability-calendar [aria-current=date]').evaluate(el=>getComputedStyle(el).borderTopColor),'rgb(37, 99, 235)')
+  await click('Availability Calendar')
+  console.log('Both calendar legends passed at 375 and 1440 pixels')
   await click('+ Add Manual Reservation')
   await p.getByText(/No standard rate saved/).waitFor()
   assert.ok(await p.getByRole('button',{name:'Save pending request'}).isDisabled())

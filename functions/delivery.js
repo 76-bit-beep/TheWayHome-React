@@ -3,6 +3,7 @@ import {Buffer} from 'node:buffer'
 import {FieldValue} from 'firebase-admin/firestore'
 import {requireValid,validId} from './ledger.js'
 import {mailbox,message} from './email.js'
+import {productionStore,productionPolicy,eligible} from './productionMail.js'
 import {capture} from './mailTransport.js'
 
 const stamp=()=>FieldValue.serverTimestamp()
@@ -19,8 +20,12 @@ export async function attachment(db,target,issued) {
 export function enqueue(tx,db,account,current,id,delivery,paid) {
   if(!current.totalPaidCents || !current.agreedTotalCents) return
   const review=paid && !!current.finalEmailEvent
-  tx.create(queue(db,delivery.eventId),{documentId:id,accountId:account.id,to:delivery.to,bcc:delivery.bcc,
-    state:'awaiting',revision:0,review,createdAt:stamp(),detail:''})
+  const policy=productionStore(db) ? productionPolicy(db) : null
+  const held=policy?.mode==='held'
+  tx.create(queue(db,delivery.eventId),{documentId:id,accountId:account.id,
+    to:policy?.recipient ?? delivery.to,bcc:policy?.recipient ? null : delivery.bcc,
+    ...(policy ? {mode:policy.mode,release:policy.revision ?? null} : {}),
+    state:held?'held':'awaiting',revision:0,review,createdAt:stamp(),detail:held?'Delivery held. No email sent.':''})
   if(paid && !review) tx.update(account,{finalEmailEvent:delivery.eventId})
 }
 
@@ -36,7 +41,7 @@ export async function status(db,event) {
   const row=(await ref.get()).data()
   if(!row)return null
   const history=await ref.collection('attempts').orderBy('startedAt','desc').get()
-  return {state:expired(row)?'uncertain':row.state,to:row.to,bcc:row.bcc,revision:row.revision,
+  return {mode:row.mode ?? 'capture',state:expired(row)?'uncertain':row.state,to:row.to,bcc:row.bcc,revision:row.revision,
     detail:expired(row)?'Processing stopped without confirmation. Review before resending.':row.detail,
     history:history.docs.map(doc=>{
       const a=doc.data()
@@ -68,9 +73,15 @@ async function claim(db,event,action) {
     const target=db.collection('issuedDocuments').doc(row.documentId)
     const issued=(await tx.get(target)).data()
     requireValid(issued?.delivery.eventId===event && issued.accountId===row.accountId,'Document unavailable')
+    if(productionStore(db) && (!eligible(row,productionPolicy(db)) || !issued.production || issued.ownerReview ||
+      !account.productionBooking || account.reconciliation || account.documentVersion!==issued.version ||
+      (row.mode==='live' && (row.to!==issued.delivery.to || row.bcc!==issued.delivery.bcc)))) {
+      tx.update(ref,{state:'held',detail:'Delivery held. Check document and release.'})
+      return null
+    }
     if(!action && (account.cancelledAt || account.totalPaidCents!==issued.totalPaidCents ||
       (account.totalRefundedCents || 0)!==issued.totalRefundedCents)) {
-      tx.update(ref,{state:'review',detail:'Booking or payments changed before capture. Review the document.'})
+      tx.update(ref,{state:'review',detail:'Booking or payments changed before delivery. Review the document.'})
       return null
     }
     const to=action?.recipient ?? row.to
@@ -78,13 +89,17 @@ async function claim(db,event,action) {
     if(expired(row)) tx.update(ref.collection('attempts').doc(row.attempt),{state:'uncertain',detail:details.uncertain})
     const update={state:'processing',startedAt:stamp(),revision,to,detail:''}
     tx.create(attempt,{...update,actor:action?.actor ?? 'automatic',reason:action?.reason ?? '',
-      previousRecipient:row.to,action:action?.type ?? 'automatic',hash:issued.hash,bcc:issued.delivery.bcc})
+      previousRecipient:row.to,action:action?.type ?? 'automatic',hash:issued.hash,bcc:row.bcc})
     tx.update(ref,{...update,attempt:attempt.id})
     return {ref,attempt,target,issued,to}
   })
 }
 
 export async function processEmail(db,event,transport=capture,action=null) {
+  if(productionStore(db)) {
+    requireValid(!action,'Manual production sending disabled','failed-precondition')
+    transport=productionPolicy(db).transport
+  }
   const job=await claim(db,event,action)
   if(!job)return
   const {ref,attempt,target,issued,to}=job
@@ -121,6 +136,7 @@ export async function processEmail(db,event,transport=capture,action=null) {
 }
 
 export async function emailAction(db,data,actor) {
+  requireValid(!productionStore(db),'Manual production sending disabled','failed-precondition')
   const {id,operationId,type,recipient,reason,revision,confirmed}=data
   requireValid(validId(id) && validId(operationId) && Number.isSafeInteger(revision) &&
     ['retryEmail','resendEmail'].includes(type) && Object.keys(data).every(key=>

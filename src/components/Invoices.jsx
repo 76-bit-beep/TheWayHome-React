@@ -34,7 +34,7 @@ function PdfActions({document:doc,reference,refresh}) {
     finally {setBusy(false)}
   }
   return <section className="invoice-version">
-    <strong>{doc.stage==='paid'?'Paid statement':'Deposit confirmation'} · v{doc.version}</strong>
+    <strong>{doc.stage==='paid'?(productionFinance?'Final invoice':'Paid statement'):'Deposit confirmation'} · v{doc.version}</strong>
     <p>{doc.date} · {doc.status}</p>
     {doc.status==='Ready'?<>
       <button disabled={busy} onClick={()=>url?setUrl(''):run('view')}>{url?'Close PDF':'View PDF'}</button>
@@ -67,7 +67,7 @@ export default function Invoices({style,bookings}) {
   const matches=rows.filter(row=>(row.reference+' '+row.customer.name).toLowerCase().includes(query.trim().toLowerCase()))
   return <details className="admin-advanced invoices" style={style} onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>Invoices</summary>
-    <small>{productionFinance ? 'Email delivery disabled.' : 'Test capture only. No external email delivery.'}</small>
+    <small>{productionFinance ? 'See each document for email status.' : 'Test capture only. No external email delivery.'}</small>
     <label>Search invoices<input type="search" placeholder="Reference or customer name" value={query} onChange={e=>setQuery(e.target.value)}/></label>
     <button className="invoice-action" onClick={refresh}>Refresh invoices</button>
     <p role="status">{message || (rows.length && !matches.length?'No matching invoices.':'')}</p>

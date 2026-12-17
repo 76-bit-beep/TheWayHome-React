@@ -12,7 +12,10 @@ export default function EmailControls({doc,refresh}) {
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const email=doc.email
-  if(!email || productionFinance)return null
+  if(!email)return null
+  if(productionFinance) return <div className="invoice-email">
+    Email {email.mode === 'test-recipient' ? '(test recipient)' : ''} &middot; {email.state} &middot; {email.detail}
+  </div>
   const {state,to,bcc,history,detail,revision}=email
   const retry=['failed','queued'].includes(state)
   const resend=['captured','accepted','review','uncertain'].includes(state)

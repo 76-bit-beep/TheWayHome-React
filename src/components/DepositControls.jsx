@@ -78,7 +78,7 @@ export default function DepositControls({account, setDirty, submit, busy, error,
           {pending ? 'Full Payment Received – Confirm Booking' : 'Full Payment Received'}
         </button>
       </div>
-      <small>{productionFinance ? 'Email delivery disabled.' : import.meta.env.MODE === 'owner-review' ? 'Test capture only. No emails sent.' : 'Emails are captured locally only.'}</small>
+      <small>{productionFinance ? 'Check delivery status under Invoices.' : import.meta.env.MODE === 'owner-review' ? 'Test capture only. No emails sent.' : 'Emails are captured locally only.'}</small>
     </>}
     <PaymentOptions>
       {account.outstandingCents > 0 && <Option title="Record Custom Payment">

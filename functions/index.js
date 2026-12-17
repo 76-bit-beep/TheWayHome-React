@@ -1,3 +1,4 @@
+import {bindProductionMail,smtpSecret} from './productionMail.js'
 import {emailAction} from './delivery.js'
 import {documents,generate} from './documents.js'
 import {submitRequest, changePricing} from './pricingStore.js'
@@ -73,6 +74,7 @@ export function productionAccess(auth, data) {
 }
 
 export const productionfinance = onCall({
+  secrets:[smtpSecret],
   region:'africa-south1', serviceAccount:'twh-production-finance@thewayhome-f20bd.iam.gserviceaccount.com',
   minInstances:0, maxInstances:2, concurrency:4, cpu:1, memory:'512MiB', timeoutSeconds:60,
   cors:['https://www.thewayhome.co.za','https://thewayhome.co.za',
@@ -99,6 +101,7 @@ async function handle({auth,data}, mode) {
       if (!productionDb) {
         const app = initializeApp({projectId},'production')
         productionDb = productionDatabase(app,getFirestore(app,'(default)'))
+        bindProductionMail(productionDb,env)
       }
       database = productionDb
     } else if (mode === 'review') {

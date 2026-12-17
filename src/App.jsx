@@ -214,11 +214,6 @@ function CalendarPreview() {
           <i className="legend-booked" />
           Unavailable
         </span>
-
-        <span>
-          <i className="legend-past" />
-          Past
-        </span>
       </div>
 
       <p

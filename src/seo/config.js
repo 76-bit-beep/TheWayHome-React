@@ -1,6 +1,6 @@
 export const seoConfig = {
   siteName: 'The Way Home',
-  productionUrl: 'https://www.thewayhome.co.za',
+  productionUrl: 'https://thewayhome.co.za',
   launchMode: 'live',
 
   getRobots(mode) {

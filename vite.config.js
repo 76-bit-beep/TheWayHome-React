@@ -6,7 +6,7 @@ import { lodgingSchema } from './src/seo/structuredData.js'
 import { seoConfig } from './src/seo/config.js'
 
 export default defineConfig(({ mode }) => ({
-  build: {copyPublicDir: !['preview','owner-review'].includes(mode),
+  build: {copyPublicDir: false,
     outDir: mode === 'owner-review' ? 'dist-owner-review' : 'dist'},
   resolve: {
     alias: {
@@ -18,9 +18,7 @@ export default defineConfig(({ mode }) => ({
     {
       name: 'thewayhome-crawl-files',
       writeBundle({dir}) {
-        if (['preview','owner-review'].includes(mode)) {
-          cpSync('public', dir, {recursive:true, filter:path => !path.endsWith('design-reference.png')})
-        }
+        cpSync('public', dir, {recursive:true, filter:path => !path.endsWith('design-reference.png')})
       },
       apply: 'build',
       generateBundle() {
@@ -86,7 +84,7 @@ export default defineConfig(({ mode }) => ({
             '<title>Admin Login | The Way Home</title>'
           )
           .replace(
-            /<meta\b[^>]*(?:name="description"|name="author"|property="og:[^"]+"|name="robots")[^>]*>/gi,
+            /<meta\b[^>]*(?:name="description"|name="author"|name="twitter:[^"]+"|property="og:[^"]+"|name="robots")[^>]*>/gi,
             ''
           )
           .replace(
@@ -149,6 +147,7 @@ export default defineConfig(({ mode }) => ({
                   },
                   injectTo: 'head',
                 },
+                {tag:'meta',attrs:{name:'twitter:card',content:'summary'},injectTo:'head'},
                 ...Object.entries({
                   'og:image:alt': 'Entrance to The Way Home self-catering accommodation in Vredenburg',
                   'og:image:type': 'image/jpeg',
@@ -166,7 +165,10 @@ export default defineConfig(({ mode }) => ({
             attrs: {
               type: 'application/ld+json',
             },
-            children: JSON.stringify(lodgingSchema),
+            children: JSON.stringify(mode === seoConfig.launchMode ? {
+              ...lodgingSchema, url: seoConfig.productionUrl + '/',
+              image: seoConfig.productionUrl + '/images/homepage/home_01.jpg'
+            } : lodgingSchema),
             injectTo: 'head',
           },
           {
