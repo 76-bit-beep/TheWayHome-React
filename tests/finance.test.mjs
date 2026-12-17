@@ -671,3 +671,38 @@ test('Private business settings, frozen terms and atomic invoice lifecycle',asyn
   await call(historic('old'))
   assert.equal((await list()).length,2)
 })
+
+test('Legacy price locks, reconciliation and replay preserve quotes and create no document or delivery jobs',async t=>{
+  const fixture = JSON.parse(readFileSync('tests/finance-history.fixture.json','utf8'))
+  const env = await initializeTestEnvironment({projectId,firestore:{
+    host:'127.0.0.1',port:8081,rules:readFileSync('firestore.production.rules','utf8')
+  }})
+  t.after(()=>env.cleanup())
+  await env.clearFirestore()
+  await env.withSecurityRulesDisabled(async context=>{
+    const db = context.firestore()
+    for (const [name,rows] of Object.entries(fixture)) {
+      for (const [id,row] of Object.entries(rows)) await setDoc(doc(db,name,id),row)
+    }
+    await setDoc(doc(db,'privateBusiness/vat'),{registration:'4000000000'})
+  })
+  assert.equal((await call({...target,type:'overview',operationId:randomUUID()})).paymentStatus,'unknown')
+  await assert.rejects(call({...open,operationId:randomUUID(),agreedTotal:800}),/price mismatch/)
+  await call({...open,operationId:randomUUID(),agreedTotal:700})
+  const command = historic('old',[received('100.50')],{mode:'opening'})
+  assert.deepEqual(await call(command),await call(command))
+  assert.equal((await inspectBooking('archive')).paymentStatus,'unknown')
+  await env.withSecurityRulesDisabled(async context=>{
+    const db = context.firestore()
+    for (const [name,rows] of Object.entries(fixture)) {
+      for (const [id,row] of Object.entries(rows)) {
+        const after = (await getDoc(doc(db,name,id))).data()
+        for (const key of Object.keys(row)) assert.deepEqual(after[key],row[key])
+      }
+    }
+    assert.equal((await getDoc(doc(db,'bookingAccounts/bookingRequests_pending'))).data().registration,'')
+    for (const name of ['invoices','invoiceCounters','documentJobs','issuedDocuments','emailQueue']) {
+      assert.ok((await getDocs(collection(db,name))).empty)
+    }
+  })
+})

@@ -6,7 +6,7 @@ import {
   serverTimestamp
 } from 'firebase/firestore'
 
-import {db} from '../firebase.js'
+import {db, requireLocalWrites} from '../firebase.js'
 import {getBookedNights} from './bookingDates.js'
 import {
   loadPricing,
@@ -118,6 +118,7 @@ export const createConfirmedReservation = async (
     throw new Error('Invalid reservation details')
   }
 
+  requireLocalWrites()
   await runTransaction(database, async (transaction) => {
     // Check all nights before writing anything.
     const nightRefs = await checkNightsAvailable(
@@ -162,6 +163,7 @@ export const deleteConfirmedReservation = async (
 
   const bookingRef = doc(database, 'bookings', bookingId)
 
+  requireLocalWrites()
   await runTransaction(database, async (transaction) => {
     // Read the private reservation.
     const bookingSnapshot = await transaction.get(bookingRef)
@@ -338,6 +340,7 @@ export const acceptBookingRequest = async (
   const requestRef = doc(database, 'bookingRequests', requestId)
   const bookingRef = doc(collection(database, 'bookings'))
 
+  requireLocalWrites()
   await runTransaction(database, async (transaction) => {
     const requestSnapshot = await transaction.get(requestRef)
 

@@ -1,0 +1,13 @@
+{
+  "bookings": {
+    "old": {"status":"confirmed","checkIn":"2025-01-01","checkOut":"2025-01-02","agreedTotal":100.5,"originalQuotedTotal":120,"guests":2},
+    "archive": {"status":"cancelled","checkIn":"2024-12-01","checkOut":"2024-12-03","guests":2}
+  },
+  "bookingRequests": {
+    "pending": {"status":"pending","checkIn":"2027-01-01","checkOut":"2027-01-02","guests":2,"agreedTotal":700,"quotedTotal":800,"currency":"ZAR","priceBreakdown":[{"total":800}]}
+  },
+  "publicAvailability": {"2025-01-01":{"bookingId":"old","status":"confirmed"}},
+  "bookingAccounts": {},
+  "pricingSettings": {"default":{"nightlyRate":500,"minimumStay":1,"currency":"ZAR"}},
+  "seasonalPricing": {}
+}

@@ -10,7 +10,7 @@ import {
   updateDoc
 } from 'firebase/firestore'
 
-import {db, financeEnabled} from '../firebase.js'
+import {db, financeEnabled, requireLocalWrites} from '../firebase.js'
 
 import {DEFAULT_PRICING, validateRates} from '../../functions/pricing.js'
 export {DEFAULT_PRICING, calculateBookingPrice, quotation} from '../../functions/pricing.js'
@@ -41,7 +41,7 @@ export async function loadPricing(database = db, setup = false) {
     throw Object.assign(new Error('Standard pricing has not been saved.'), {code:'pricing/missing'})
   }
   validateRates(settings, seasons)
-  if (!financeEnabled && settings.vat?.enabled) throw Error('VAT processing is restricted to local testing.')
+  if (!financeEnabled && settings.vat?.enabled) throw Error('VAT processing is unavailable in this environment.')
   return { settings, seasons }
 }
 
@@ -49,6 +49,7 @@ export async function loadPricing(database = db, setup = false) {
 
 export async function saveDefaultPricing(settings) {
   if (financeEnabled) return finance({type:'standard', version: settings.version ?? null, rate:Number(settings.nightlyRate)})
+  requireLocalWrites()
   await setDoc(
     doc(db, 'pricingSettings', 'default'),
     {
@@ -71,6 +72,7 @@ export async function saveSeasonalPricing(season, version = null) {
   }
 
   if (financeEnabled) return finance({type:'period', version, id:season.id || null, period:data})
+  requireLocalWrites()
   if (season.id) {
     await updateDoc(
       doc(db, 'seasonalPricing', season.id),
@@ -88,6 +90,7 @@ export async function saveSeasonalPricing(season, version = null) {
 
 export async function deleteSeasonalPricing(id, version = null) {
   if (financeEnabled) return finance({type:'removePeriod', version, id})
+  requireLocalWrites()
   await deleteDoc(
     doc(db, 'seasonalPricing', id)
   )

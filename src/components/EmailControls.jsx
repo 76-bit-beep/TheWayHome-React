@@ -1,3 +1,4 @@
+import {productionFinance} from '../firebase.js'
 import {useState} from 'react'
 import {finance} from '../utils/adminFinance.js'
 
@@ -11,7 +12,7 @@ export default function EmailControls({doc,refresh}) {
   const [busy,setBusy]=useState(false)
   const [error,setError]=useState('')
   const email=doc.email
-  if(!email)return null
+  if(!email || productionFinance)return null
   const {state,to,bcc,history,detail,revision}=email
   const retry=['failed','queued'].includes(state)
   const resend=['captured','accepted','review','uncertain'].includes(state)

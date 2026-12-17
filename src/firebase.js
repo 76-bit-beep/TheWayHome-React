@@ -1,4 +1,5 @@
 
+import {financeTarget} from './utils/financeTarget.js'
 import {initializeApp} from 'firebase/app'
 import {
   getFirestore,
@@ -15,7 +16,9 @@ const firebaseConfig = {
 }
 
 export const ownerReview = import.meta.env?.MODE === 'owner-review'
-export const financeEnabled = ownerReview || Boolean(import.meta.env?.DEV && import.meta.env.MODE === 'finance')
+export const financeRoute = financeTarget(import.meta.env)
+export const financeEnabled = Boolean(financeRoute)
+export const productionFinance = financeRoute?.callable === 'productionfinance'
 const emulateFinance = import.meta.env?.DEV && financeEnabled
 
 const isNodeTest =
@@ -25,6 +28,13 @@ const isNodeTest =
 
 if (typeof window === 'undefined' && !isNodeTest) {
   throw new Error('Firebase initialization outside browser requires test mode')
+}
+
+// Legacy direct mutations are exclusively for standard local development and tests.
+export function requireLocalWrites() {
+  if (!isNodeTest && (!import.meta.env?.DEV || financeEnabled)) {
+    throw new Error('Booking changes are unavailable. Please refresh and try again later.')
+  }
 }
 
 export const app = initializeApp(

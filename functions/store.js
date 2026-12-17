@@ -129,7 +129,7 @@ export function execute(db, command, actorUid) {
       return finish(reconcile(tx, snapshot, account, command, audit))
     }
     if (type === 'inspect' || type === 'overview') {
-      if (!current) return {...(request && type === 'inspect' ? {defaultBps:(record.paymentTerms ?? await preferences(tx,db,record.checkIn)).depositBps} : {}),paymentStatus: request ? 'unpaid' : 'unknown', history: []}
+      if (!current) return {...(request && type === 'inspect' ? {defaultBps:(record.paymentTerms ?? await preferences(tx,db,record.checkIn)).depositBps} : {}),paymentStatus: request && record.quotation ? 'unpaid' : 'unknown', history: []}
       const view = {
         ...(current.deadline ? {deadline:current.deadline,overdue:overdue(current.deadline,current.outstandingCents),
           customer:current.customer ?? {name:record.guestName || '',email:record.email || '',address:'',vat:''}} : {}),
@@ -215,15 +215,19 @@ export function execute(db, command, actorUid) {
       check(!current, 'Account already exists')
       check(request || (record.source === 'manual' && command.agreedTotal === 0 && record.agreedTotal === 0),
         'Agreed price mismatch')
+      check(!record.financeRevision && (record.currency == null || record.currency === 'ZAR'),
+        'Existing financial details require review')
       const original = request && record.quotation
       const agreement = original ? terms(command.agreedTotal, original, original.version, command.method) : null
       check(original ? !!agreement : command.method === undefined, 'Invalid VAT terms')
       summary = summarize(agreement?.grossCents ?? agreedCents(command.agreedTotal), 0, 0)
+      check(record.agreedTotal == null || record.agreedTotal === summary.agreedTotalCents / 100,
+        'Original agreed price mismatch')
       const prefs = record.paymentTerms ?? await preferences(tx,db,record.checkIn)
       const deposit = requirement(summary.agreedTotalCents,'percentage',command.agreedTotal ? prefs.depositBps : 0)
       check(!command.agreedTotal || deposit.requiredDepositCents > 0,'Deposit rounds to zero. Review settings.')
       tx.create(account, {
-        deadline:prefs.deadline,registration:prefs.registration,
+        deadline:prefs.deadline,registration:original ? prefs.registration : '',
         requestId: request ? sourceId : null, bookingId: request ? null : sourceId,
         sourceCreatedAt: snapshot.createTime, currency: 'ZAR', ...summary,
         ...(agreement ? {agreement:{...agreement,...deposit}, depositUnit:'percentage', zeroApproved:false} : {}),

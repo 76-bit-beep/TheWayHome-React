@@ -11,7 +11,7 @@ import {
 } from '../utils/availabilityFirestore'
 import {signOut} from 'firebase/auth'
 import {auth} from '../firebaseAuth.js'
-import {db, financeEnabled, ownerReview} from '../firebase.js'
+import {db, financeEnabled, ownerReview, productionFinance, requireLocalWrites} from '../firebase.js'
 import FinancialStatus from './FinancialStatus.jsx'
 import PaymentPanel from './PaymentPanel.jsx'
 import ManualReservation from './ManualReservation.jsx'
@@ -534,6 +534,7 @@ const handleDeleteReservation = async (booking) => {
 
         if (!window.confirm(prompt)) return
 
+        requireLocalWrites()
         await deleteDoc(doc(db, 'bookingRequests', booking.id))
       }
     } catch (err) {
@@ -593,7 +594,9 @@ const handleDeleteReservation = async (booking) => {
         </button>
       </header>
       {financeEnabled && <p role="status" className="admin-notice">
-        {ownerReview ? 'Owner review · TEST bookings and invoices only · No emails sent' : 'Local payment sandbox'} · {notice || (ownerReview ? 'Use sample data' : 'Emulator data only')}
+        {productionFinance ? (notice || 'Email delivery disabled') : <>
+          {ownerReview ? 'Owner review · TEST bookings and invoices only · No emails sent' : 'Local payment sandbox'} · {notice || (ownerReview ? 'Use sample data' : 'Emulator data only')}
+        </>}
       </p>}
       <div className="booking-toolbar">
         {[

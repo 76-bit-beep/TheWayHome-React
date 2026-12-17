@@ -1,0 +1,18 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function production() { return database == '(default)'; }
+    function owner() {
+      return production() && request.auth != null
+        && request.auth.uid in ['qCMUIllRSgRmTucv7Tlqz5PJ3gl2', 'Nbzy0E5IpcaOlyX2W1deFSowOD93']
+        && request.auth.token.firebase.sign_in_provider == 'password';
+    }
+    match /pricingSettings/default { allow get: if production(); }
+    match /seasonalPricing/{period} { allow read: if production(); }
+    match /publicAvailability/{night} { allow read: if production(); }
+    match /bookingRequests/{id} { allow read: if owner(); }
+    match /bookings/{id} { allow read: if owner(); }
+    // All writes and all private financial reads go through the scoped callable.
+    match /{path=**} { allow read, write: if false; }
+  }
+}

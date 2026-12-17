@@ -132,7 +132,7 @@ export default function PaymentPanel({booking, priceVerified, notify}) {
           }
         }}>
           <label>Agreed base price (whole rand)
-            <input type="number" min="0" max="15000000" step="1" required
+            <input type="number" min="0" max="15000000" step="1" required readOnly={!original && booking.agreedTotal != null}
               value={price} onChange={event => setPrice(event.target.value)} />
           </label>
           {original?.enabled && <PaymentOptions>

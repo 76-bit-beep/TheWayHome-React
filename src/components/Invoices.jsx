@@ -1,3 +1,4 @@
+import {productionFinance} from '../firebase.js'
 import EmailControls from './EmailControls.jsx'
 import {useEffect,useState} from 'react'
 import {finance} from '../utils/adminFinance.js'
@@ -66,7 +67,7 @@ export default function Invoices({style,bookings}) {
   const matches=rows.filter(row=>(row.reference+' '+row.customer.name).toLowerCase().includes(query.trim().toLowerCase()))
   return <details className="admin-advanced invoices" style={style} onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>Invoices</summary>
-    <small>Test capture only. No external email delivery.</small>
+    <small>{productionFinance ? 'Email delivery disabled.' : 'Test capture only. No external email delivery.'}</small>
     <label>Search invoices<input type="search" placeholder="Reference or customer name" value={query} onChange={e=>setQuery(e.target.value)}/></label>
     <button className="invoice-action" onClick={refresh}>Refresh invoices</button>
     <p role="status">{message || (rows.length && !matches.length?'No matching invoices.':'')}</p>

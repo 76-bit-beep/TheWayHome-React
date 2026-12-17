@@ -1,5 +1,5 @@
 import {addDoc, collection, doc, getDocsFromServer, onSnapshot, serverTimestamp} from 'firebase/firestore'
-import {db, financeEnabled} from './firebase.js'
+import {db, financeEnabled, requireLocalWrites} from './firebase.js'
 import {finance} from './utils/adminFinance.js'
 import {terms, validateRates} from '../functions/pricing.js'
 export {loadPricing} from './utils/pricing.js'
@@ -37,6 +37,7 @@ export async function latestAvailability() {
 
 export function submitRequest(guest, price) {
   if (financeEnabled) return finance({type:'request', ...guest, snapshot:price.snapshot})
+  requireLocalWrites()
   return addDoc(collection(db, 'bookingRequests'), {
     ...guest, quotedTotal:price.total, currency:price.currency, nights:price.nights,
     minimumStay:1, priceBreakdown:price.breakdown, status:'pending', createdAt:serverTimestamp()

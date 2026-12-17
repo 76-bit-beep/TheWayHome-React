@@ -4,6 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "local:emulators": "firebase emulators:start --config firebase.local.json --only auth,firestore",
+    "finance:inventory": "node scripts/financeInventory.mjs",
     "finance:emulators": "firebase emulators:start --config firebase.test.json --project demo-thewayhome --only auth,functions,firestore",
     "prefinance:dev": "node tests/local-admin.mjs",
     "finance:dev": "vite --mode finance",
