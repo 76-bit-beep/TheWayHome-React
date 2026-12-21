@@ -96,6 +96,9 @@ async function handle({auth,data}, mode) {
     let database
     if (mode === 'production') {
       const projectId = productionProject(env)
+      if (data?.type === 'request' && env.TWH_PUBLIC_BOOKINGS_HELD === 'true') {
+        throw new LedgerError('failed-precondition','Booking requests are temporarily paused.')
+      }
       requireValid(typeof data?.type === 'string','Expected operation')
       productionAccess(auth,data)
       if (!productionDb) {

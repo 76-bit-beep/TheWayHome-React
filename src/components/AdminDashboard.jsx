@@ -138,7 +138,7 @@ function BookingRow({booking, mirror, balances, setBalances, expanded, onToggle,
         .then(update).catch(() => update(null))
     })
     return () => {active = false}
-  }, [source, sourceId, revision, inspect, key, setBalances, attempt, mirror])
+  }, [source, sourceId, revision, booking.archiveRevision, inspect, key, setBalances, attempt, mirror])
 
   const price = booking.agreedTotal ?? (booking.reconciledTotalCents != null ? booking.reconciledTotalCents / 100 : booking.quotedTotal)
   const status = booking.status
@@ -173,7 +173,7 @@ function BookingRow({booking, mirror, balances, setBalances, expanded, onToggle,
         </span>
 
         <span className={`booking-status ${status}`}>
-          {status.charAt(0).toUpperCase() + status.slice(1)}
+          {booking.archived ? 'Archived · Completed' : status.charAt(0).toUpperCase() + status.slice(1)}
         </span>
 
         {financeEnabled && <FinancialStatus account={account} conflict={conflict} archived={status === 'cancelled' || status === 'declined'} />}
@@ -194,7 +194,8 @@ function BookingRow({booking, mirror, balances, setBalances, expanded, onToggle,
           {status === 'declined' && <p>Declined · Requested dates no longer available</p>}
           {confirmationBlock && <p role="alert" className="date-conflict">{confirmationBlock}</p>}
           {children}
-          {financeEnabled && status==='cancelled' && account?.agreedTotalCents != null &&
+          {booking.archived && <p>{[booking.email,booking.phone,booking.notes].filter(Boolean).join(' · ')}</p>}
+          {financeEnabled && (booking.archived || status==='cancelled') && account?.agreedTotalCents != null &&
             <details className="price-review"><summary>Booking price details</summary>
               <AgreedPriceDetails account={account} archived/>
             </details>}
@@ -385,7 +386,7 @@ function AdminDashboard() {
   const blankDays = (currentMonth.getDay() + 6) % 7
 
   const activeBookings = useMemo(() => {
-    return bookings.filter((booking) => booking.status === 'confirmed')
+    return bookings.filter((booking) => booking.status === 'confirmed' && !booking.archived)
   }, [bookings])
 
   const pendingBookings = useMemo(() => {
@@ -401,7 +402,8 @@ function AdminDashboard() {
 
   const overviewBookings = useMemo(() => [...bookings, ...bookingRequests.filter(request =>
     request.status === 'declined' && request.declinedForConflict)], [bookings, bookingRequests])
-  const archived = overviewBookings.filter(b => ['cancelled','declined'].includes(b.status))
+  const [archiveFilter,setArchiveFilter]=useState('all')
+  const archived = overviewBookings.filter(b => b.archived || ['cancelled','declined'].includes(b.status))
 
   // Subscribe once to pricing, not once per booking.
   useEffect(() => {
@@ -1324,12 +1326,21 @@ const handleDeleteReservation = async (booking) => {
       </section>}
       {financeEnabled && (
         <details className="admin-archive" style={styles.card}>
-          <summary>Cancelled Reservations</summary>
-          {!loading && !error && !archived.length && <p>No cancelled reservations.</p>}
+          <summary>Archived &amp; Cancelled Reservations</summary>
+          <label>Show reservations <select value={archiveFilter} onChange={event=>setArchiveFilter(event.target.value)}
+            style={{minHeight:44,font:'inherit',color:'inherit'}}>
+            <option value="all">All</option>
+            <option value="archived">Archived</option>
+            <option value="cancelled">Cancelled &amp; declined</option>
+          </select></label>
+          {!loading && !error && !archived.some(b=>archiveFilter==='all' || !!b.archived===(archiveFilter==='archived')) &&
+            <p>No matching reservations.</p>}
           {archived.map(booking =>
+            <div key={accountKey(booking)} hidden={archiveFilter!=='all' && !!booking.archived!==(archiveFilter==='archived')}>
             <BookingRow key={accountKey(booking)} booking={booking} balances={balances} setBalances={setBalances} notify={handlePaymentNotice}
               expanded={expandedBooking === 'cancelled-' + accountKey(booking)}
               onToggle={() => toggleBooking('cancelled-' + accountKey(booking))} />
+            </div>
           )}
         </details>
       )}

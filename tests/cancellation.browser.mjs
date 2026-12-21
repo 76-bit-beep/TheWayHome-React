@@ -1,6 +1,6 @@
 import {today} from '../functions/business.js'
 import {conflictReason} from '../functions/ledger.js'
-import {monthlyReceipts} from '../src/utils/businessOverview.js'
+import {businessOverview,monthlyReceipts} from '../src/utils/businessOverview.js'
 import assert from 'node:assert/strict'
 import process from 'node:process'
 import {createServer} from 'vite'
@@ -38,18 +38,19 @@ try {
   await click('Sign In')
   await p.getByRole('button',{name:'Confirmed Reservations (0)'}).waitFor()
   const {version}=await call({type:'standard',rate:400,version:null})
-  async function create(name,n,amount,status='confirmed'){
+  async function create(name,n,amount,status='confirmed',month='2034-05'){
     const id=randomUUID()
     return call({source:'bookingRequests',sourceId:id,operationId:id,type:'manual',manualStatus:status,
       guestName:name,email:'guest@example.test',guests:2,phone:'12345',notes:'',
-      checkIn:'2034-05-0'+n,checkOut:'2034-05-0'+(n+1),agreedTotal:800,originalQuotedTotal:800,
+      checkIn:month+'-0'+n,checkOut:month+'-0'+(n+1),agreedTotal:800,originalQuotedTotal:800,
       version,unit:'percentage',value:5000,zeroApproved:false,reason:'',complimentary:false,
       belowApproved:!amount,receipt:amount?{amount:String(amount),receivedOn:day,method:'EFT',reference:randomUUID()}:null})
   }
   const pending=await create('Pending Guest',1,200,'pending')
   const stays=[]
-  for(const [i,name] of ['Full Guest','Partial Guest','Retain Guest','Unpaid Guest'].entries()){
-    const {bookingId}=await create(name,i+1,i===3?0:600)
+  const amounts=[600,800,600,0,800,400]
+  for(const [i,name] of ['Full Guest','Partial Guest','Retain Guest','Unpaid Guest','Paid Guest','Deposit Guest'].entries()){
+    const {bookingId}=await create(name,i+1,amounts[i])
     stays.push({bookingId,name})
   }
   const decline={source:'bookingRequests',sourceId:pending.requestId,type:'refund',decline:true,
@@ -62,7 +63,7 @@ try {
   assert.equal(standalone.documents[0].title,'Refund confirmation')
   assert.equal(standalone.documents[0].status,'Ready')
   assert.equal(standalone.balance,0)
-  assert.equal((await db.collection('invoices').get()).size,4)
+  assert.equal((await db.collection('invoices').get()).size,6)
   const id=stays[0].bookingId
   const revision=(await call(booking(id,'inspect'))).revision
   const invalid=booking(id,'refund',{revision,amount:'601',cancel:'full',acknowledged:true,
@@ -71,7 +72,7 @@ try {
   await assert.rejects(call({...invalid,amount:'600',acknowledged:false}),/Confirm/)
   assert.equal((await db.doc('publicAvailability/2034-05-01').get()).data().bookingId,id)
   const initial=(await catalog()).find(r=>r.bookingId===id).documents[0]
-  await click('Confirmed Reservations (4)')
+  await click('Confirmed Reservations (6)')
   for(const [i,{bookingId,name}] of stays.entries()){
     await row(name).click()
     if(i===0){
@@ -90,12 +91,12 @@ try {
     await dialog.waitFor()
     if(i===2)await dialog.getByLabel('Refund option').selectOption('retain')
     if(i===3)assert.equal(await dialog.getByLabel('Refund option').count(),0)
-    if(i<2){
+    if(i!==2 && i!==3){
       if(i===1){
         await dialog.getByLabel('Refund option').selectOption('partial')
-        await dialog.getByLabel('Refund amount').fill('150.25')
-        await dialog.getByText(/Net amount retained.*449.75/).waitFor()
-      }else assert.equal(await dialog.getByLabel('Refund amount').inputValue(),'500.00')
+        await dialog.getByLabel('Refund amount').fill('300')
+        await dialog.getByText(/Net amount retained.*500.00/).waitFor()
+      }else assert.equal(await dialog.getByLabel('Refund amount').inputValue(),(i?amounts[i]:500).toFixed(2))
       assert.equal(await dialog.getByLabel('Refund date').inputValue(),day)
       assert.equal(await dialog.getByLabel('Refund method').inputValue(),'EFT')
       assert.ok(await dialog.getByRole('button',{name:'Refund & Cancel'}).isDisabled())
@@ -107,8 +108,14 @@ try {
     assert.equal(stay.status,'cancelled')
     assert.equal((await db.doc('publicAvailability/'+stay.checkIn).get()).exists,false)
     const account=await call(booking(bookingId,'inspect'))
-    assert.equal(account.totalPaidCents,[0,44975,60000,0][i])
-    assert.equal(account.totalRefundedCents,[60000,15025,0,0][i])
+    assert.equal(account.totalPaidCents,[0,50000,60000,0,0,0][i])
+    assert.equal(account.totalRefundedCents,[60000,30000,0,0,80000,40000][i])
+    if(account.totalRefundedCents){
+      const current=(await catalog()).find(r=>r.bookingId===bookingId)
+      assert.equal(current.balance,0)
+      assert.equal(current.documents.at(-1).title,'Credit note')
+      assert.equal(current.documents.at(-1).status,'Ready')
+    }
     assert.equal(monthlyReceipts([{...stay,id:bookingId}],{['bookings'+bookingId]:
       {revision:stay.financeRevision,data:account}},day.slice(0,7)),account.totalPaidCents)
     console.log(name,'released and reconciled')
@@ -141,6 +148,40 @@ try {
   const [file]=await Promise.all([p.waitForEvent('download'),
     p.locator('.invoices .invoice-version:visible').first().getByRole('button',{name:'Download PDF'}).click()])
   assert.equal(file.suggestedFilename(),last.refundReference+'.pdf')
+  const future=await create('Future Stay',7,800)
+  const owing=await create('Outstanding Stay',1,400,'confirmed','2025-03')
+  const completed=await create('Completed Stay',2,800,'confirmed','2025-03')
+  for(const entry of [future,owing]){
+    const view=await call(booking(entry.bookingId,'inspect'))
+    assert.equal(view.archiveReady,false)
+    await assert.rejects(call(booking(entry.bookingId,'archive',{revision:view.revision,archiveRevision:null})),/checkout/)
+  }
+  const key=completed.bookingId
+  const snapshot=async()=>{
+    const stay={id:key,...(await db.doc('bookings/'+key).get()).data()}
+    const data=await call(booking(key,'inspect'))
+    const balances={['bookings'+key]:{revision:stay.financeRevision,data}}
+    return {history:data.history,invoice:(await catalog()).find(r=>r.bookingId===key),
+      lock:(await db.doc('publicAvailability/2025-03-02').get()).updateTime.toMillis(),
+      report:businessOverview([stay],[],balances,'2025-03-10',0),
+      receipts:monthlyReceipts([stay],balances,day.slice(0,7))}
+  }
+  const before=await snapshot()
+  assert.equal(before.report.nights,1)
+  assert.equal(before.receipts,80000)
+  await row('Completed Stay').click()
+  await click('Archive Booking')
+  await p.getByRole('dialog').getByRole('button',{name:'Archive Booking'}).click()
+  await p.getByLabel('Show reservations').selectOption('archived')
+  await row('Completed Stay').getByText(/Archived/).waitFor()
+  assert.equal(await row('Full Guest').count(),0)
+  assert.deepEqual(await snapshot(),before)
+  await row('Completed Stay').click()
+  await click('Restore Booking')
+  await p.getByRole('dialog').getByRole('button',{name:'Restore Booking'}).click()
+  await row('Completed Stay').getByText('Confirmed',{exact:true}).waitFor()
+  assert.deepEqual(await snapshot(),before)
+  console.log('Archive eligibility, filter, restore, occupancy, availability and financial history passed')
   assert.deepEqual(errors,[])
   console.log('Refund history, credit notes, confirmation, replay and PDF access passed')
 } catch(error){

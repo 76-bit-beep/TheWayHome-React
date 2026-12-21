@@ -95,7 +95,7 @@ try {
   await cancel.getByLabel('Refund option').selectOption('retain')
   await cancel.getByRole('button',{name:'Cancel Reservation'}).click()
   await page.getByText(/Reservation cancelled. Payments preserved/).waitFor()
-  await page.getByText('Cancelled Reservations',{exact:true}).click()
+  await page.getByText('Archived & Cancelled Reservations',{exact:true}).click()
   await row.getByText(/449.75 retained/).waitFor()
   await row.click()
   await panel.locator('.payment-summary').getByText('Net amount retained').waitFor()

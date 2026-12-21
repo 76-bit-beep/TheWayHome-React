@@ -25,6 +25,28 @@ function usePaymentDialog() {
   return {dialog,today}
 }
 
+export function ArchiveDialog({booking,account,submit,busy,error,close}) {
+  const {dialog}=usePaymentDialog()
+  const restore=booking.archived
+  const title=restore?'Restore Booking':'Archive Booking'
+  return <dialog ref={dialog} aria-label={title} onCancel={event=>{
+    event.preventDefault()
+    if(!busy)close()
+  }}>
+    <h3>{title}</h3>
+    <p>{booking.guestName} · {booking.checkIn} – {booking.checkOut}</p>
+    <p>{restore?'Return this completed stay to Confirmed Reservations?':'Move this completed stay to the archive?'}
+      {' '}Availability and financial history will stay unchanged.</p>
+    {error && <span role="alert">{error}</span>}
+    <div className="confirmation-actions">
+      <button type="button" className="secondary" disabled={busy} onClick={close}>Back</button>
+      <button type="button" disabled={busy} onClick={()=>submit({type:restore?'restore':'archive',
+        revision:account.revision,archiveRevision:booking.archiveRevision??null},
+      restore?'Booking restored.':'Booking archived.')}>{title}</button>
+    </div>
+  </dialog>
+}
+
 export function CancellationDialog({account,submit,busy,error,close}) {
   const {dialog,today}=usePaymentDialog()
   const [operationId]=useState(()=>crypto.randomUUID())

@@ -1,4 +1,4 @@
-import {preferences,validateBilling,overdue} from './business.js'
+import {preferences,validateBilling,overdue,today} from './business.js'
 import {schedule} from './documents.js'
 import {terms} from './pricing.js'
 import {authoritativeQuote} from './pricingStore.js'
@@ -11,6 +11,19 @@ import {cents, historicalAmount, agreedCents, post, requireValid, summarize} fro
 
 function check(condition, message) {
   requireValid(condition, message, 'failed-precondition')
+}
+
+async function archiveReady(tx,db,stay,a,history) {
+  if (stay.status!=='confirmed' || stay.archived || !stay.checkOut || stay.checkOut>=today() ||
+      !a || a.cancelledAt || a.currency!=='ZAR' || a.outstandingCents!==0 ||
+      a.totalPaidCents!==a.agreedTotalCents || !['paid','complimentary'].includes(a.paymentStatus) ||
+      history.reduce((sum,e)=>sum+e.amountCents,0)!==a.totalPaidCents ||
+      history.reduce((sum,e)=>e.type==='refund'?sum-e.amountCents:sum,0)!==(a.totalRefundedCents??0)) return false
+  if (!a.documentVersion) return !a.reference
+  const issued=await tx.get(db.collection('issuedDocuments').where('accountId','==',stay.accountId))
+  const latest=issued.docs.find(doc=>doc.data().version===a.documentVersion)?.data()
+  return issued.size===a.documentVersion && latest?.totalPaidCents===a.totalPaidCents &&
+    latest.agreedTotalCents===a.agreedTotalCents && latest.totalRefundedCents===(a.totalRefundedCents??0)
 }
 
 function validatedDeposit(total, command) {
@@ -149,6 +162,21 @@ export function execute(db, command, actorUid) {
     }
 
     const payments = account.collection('payments')
+    if (type==='archive' || type==='restore') {
+      const archive=type==='archive'
+      check(!request && record.status==='confirmed' && !!record.archived!==archive &&
+        current?.revision===command.revision && (record.archiveRevision??null)===command.archiveRevision,
+      'Booking changed. Reopen this reservation.')
+      if (archive) {
+        const entries=await tx.get(payments)
+        check(await archiveReady(tx,db,record,current,entries.docs.map(doc=>doc.data())),
+          'Check the checkout date, payments and issued documents before archiving.')
+      }
+      // Only list membership changes. Past night ownership and financial revisions stay intact.
+      tx.update(sourceRef,{archived:archive,archiveRevision:operationId,archiveChangedAt:audit.recordedAt,archiveChangedBy:actorUid})
+      return finish({archived:archive})
+    }
+    check(!record.archived || type==='inspect' || type==='overview','Restore this booking before making changes.')
     if (type === 'reconcile') {
       check(!request && ['confirmed','cancelled'].includes(record.status) &&
         (record.currency == null || record.currency === 'ZAR'), 'Historical ZAR reservation required')
@@ -180,7 +208,7 @@ export function execute(db, command, actorUid) {
           settled: summary?.outstandingCents === 0, amountCents, reference, receivedOn, method, reason, date: recordedAt.toDate().toISOString()}
       })
       const reconciliation = current.reconciliation
-      return {...view, history, reconciliation:reconciliation ? {...reconciliation,
+      return {...view, history, archiveReady:await archiveReady(tx,db,record,current,history), reconciliation:reconciliation ? {...reconciliation,
         recordedAt:reconciliation.recordedAt.toDate().toISOString()} : null}
     }
     if (type === 'editBooking') {

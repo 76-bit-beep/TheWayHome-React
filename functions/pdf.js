@@ -144,7 +144,7 @@ export async function renderPdf(data) {
   if(refund) {
     payments.length=0
     payments.push(['Original payments',net+data.totalRefundedCents],['Previous refunds',-refund.previousCents],
-      ['Current refund',-refund.amountCents])
+      ['Current refund',-refund.amountCents],['Total refunded',data.totalRefundedCents])
     if(a?.enabled) {
       // Round the cumulative gross credit so split refunds retain the original VAT rounding.
       const vat=gross=>Math.round(gross*a.bps/(10000+a.bps))

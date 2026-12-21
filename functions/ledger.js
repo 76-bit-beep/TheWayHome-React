@@ -144,6 +144,10 @@ export function validate(data) {
   } else if (type === 'decline' && data.conflict !== undefined) {
     fields.push('conflict')
     requireValid(source === 'bookingRequests' && data.conflict === true, 'Expected conflicting request')
+  } else if (type === 'archive' || type === 'restore') {
+    fields.push('revision','archiveRevision')
+    requireValid(source==='bookings' && validId(data.revision) &&
+      (data.archiveRevision===null || validId(data.archiveRevision)), 'Invalid archive request')
   } else if (type === 'cancel' && data.revision !== undefined) {
     fields.push('revision')
     requireValid(data.revision === null || validId(data.revision), 'Invalid revision')

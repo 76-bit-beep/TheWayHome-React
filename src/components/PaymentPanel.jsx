@@ -8,7 +8,7 @@ import Bill, {Line} from './Bill.jsx'
 import {terms} from '../../functions/pricing.js'
 import {paymentHistory} from '../utils/paymentHistory.js'
 import ReconcilePayments from './ReconcilePayments.jsx'
-import DepositControls, {CancellationDialog, ConflictAction, RefundControl} from './DepositControls.jsx'
+import DepositControls, {ArchiveDialog, CancellationDialog, ConflictAction, RefundControl} from './DepositControls.jsx'
 import {remainingDeposit, defaultDepositBps, requirement} from '../../functions/deposit.js'
 import {useRef, useState} from 'react'
 import {finance} from '../utils/adminFinance.js'
@@ -49,6 +49,7 @@ export default function PaymentPanel({booking, priceVerified, conflict, confirma
   const sourceId = booking.id
   const [editing,setEditing] = useState(null)
   const [cancelling,setCancelling] = useState(null)
+  const [archivePrompt,setArchivePrompt]=useState(null)
   const [error, setError] = useState('')
   const [draftRevision, setDraftRevision] = useState()
   const dirty = draftRevision !== undefined && draftRevision === account?.revision
@@ -77,7 +78,7 @@ export default function PaymentPanel({booking, priceVerified, conflict, confirma
     setError('')
     try {
       const result = await finance({source, sourceId, ...command})
-      if (command.cancel || command.decline || command.confirmBooking || ['confirm', 'cancel', 'decline'].includes(command.type)) notify(success, result.bookingId)
+      if (command.cancel || command.decline || command.confirmBooking || ['confirm', 'cancel', 'decline','archive','restore'].includes(command.type)) notify(success, result.bookingId)
       else {
         setDirty(false)
         setMessage(success)
@@ -97,7 +98,7 @@ export default function PaymentPanel({booking, priceVerified, conflict, confirma
 
   const opened = account?.agreedTotalCents !== undefined
   const free = account?.paymentStatus === 'complimentary'
-  const archived = declined || booking.status === 'cancelled'
+  const archived = booking.archived || declined || booking.status === 'cancelled'
   const due = opened ? remainingDeposit(account) : null
   const agreement = account?.agreement
   const alternative = agreement?.method === 'exclusive' ? 'inclusive' : 'exclusive'
@@ -128,7 +129,7 @@ export default function PaymentPanel({booking, priceVerified, conflict, confirma
         <button disabled={dirty}>Switch to VAT {alternative} · {money(revised.grossCents)}</button>
       </form>
     </Option>}
-    {!pending && !declined && opened && (!archived || account.totalPaidCents > 0) &&
+    {!pending && !declined && !booking.archived && opened && (!archived || account.totalPaidCents > 0) &&
       <RefundControl key={account.revision} account={account} submit={submit} busy={busy} error={error} dirty={dirty} />}
     <Option title="Payment History">
       {account?.reconciliation && <p>Reconciled by {account.reconciliation.actorUid}
@@ -214,6 +215,9 @@ export default function PaymentPanel({booking, priceVerified, conflict, confirma
             setDirty={setDirty} submit={submit} busy={busy} error={error}>{audit}</DepositControls>
             : <>{primary}<PaymentOptions>{audit}</PaymentOptions></>}
         </>}
+        {(booking.archived || account.archiveReady) && <button type="button" disabled={busy || dirty}
+          onClick={()=>{setError('');setArchivePrompt({booking,account})}}>
+          {booking.archived?'Restore Booking':'Archive Booking'}</button>}
         {!archived && <div className="cancel-area"><button type="button" className="danger" disabled={!!editing || (pending && account.totalPaidCents > 0)}
           onClick={() => {
             if (!pending) {
@@ -229,6 +233,7 @@ export default function PaymentPanel({booking, priceVerified, conflict, confirma
         </>}
       </>}
     </fieldset>
+    {archivePrompt && <ArchiveDialog {...archivePrompt} submit={submit} busy={busy} error={error} close={()=>setArchivePrompt(null)}/>}
     {cancelling && <CancellationDialog account={cancelling} submit={submit}
       busy={busy} error={error} close={()=>setCancelling(null)}/>}
     <fieldset disabled={busy}>

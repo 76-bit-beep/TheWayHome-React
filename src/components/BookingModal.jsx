@@ -397,6 +397,10 @@ if (
       setPreview(false)
     } catch (err) {
       setPreview(false)
+      if (err.message?.includes('Booking requests are temporarily paused')) {
+        setError('Booking requests are temporarily paused. Please try again later.')
+        return
+      }
       if (err.message?.includes('Pricing changed')) {
         setError('Pricing has changed. Review the revised quotation before submitting again.')
         return
