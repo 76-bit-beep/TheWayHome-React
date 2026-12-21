@@ -1,3 +1,4 @@
+import {conflictReason} from '../../functions/ledger.js'
 import {productionFinance} from '../firebase.js'
 import {zar} from '../utils/zar.js'
 import {Option, PaymentOptions} from './AdminAccordion.jsx'
@@ -6,40 +7,116 @@ import {remainingDeposit, requirement} from '../../functions/deposit.js'
 
 import {decimal, hundredths} from '../utils/depositInput.js'
 
-function PaymentDialog({refund, amount, shortcut, combine, submit, close, busy, error}) {
+export function PaymentReference({value, onChange}) {
+  return <details className="receipt-reference">
+    <summary>Payment reference (optional){value.trim() && ' · added'}</summary>
+    <label>Payment reference<input maxLength={250} value={value} onChange={event=>onChange(event.target.value)} /></label>
+  </details>
+}
+
+function usePaymentDialog() {
   const dialog = useRef(null)
   useEffect(() => {
     const node = dialog.current
     node.showModal()
     return () => node.close()
   }, [])
-  const [today] = useState(() => new Date(Date.now() + 7200000).toISOString().slice(0, 10))
-  const title = refund ? 'Record refund' : 'Confirm payment'
+  const [today] = useState(() => new Intl.DateTimeFormat('sv-SE', {timeZone:'Africa/Johannesburg'}).format(new Date()))
+  return {dialog,today}
+}
+
+function RefundDeclineDialog({account,submit,busy,error,close}) {
+  const {dialog,today}=usePaymentDialog()
+  const [acknowledged,setAcknowledged]=useState(false)
+  const [operationId]=useState(()=>crypto.randomUUID())
+  const title='Confirm Refund & Decline'
+  return <dialog ref={dialog} aria-label={title} className="refund-decline" onCancel={event=>{
+    event.preventDefault()
+    if (!busy) close()
+  }}>
+    <h3>{title}</h3>
+    <p>Only record a refund you have already made outside this website. The website does not transfer money.</p>
+    <form onSubmit={async event=>{
+      event.preventDefault()
+      if (!acknowledged || busy) return
+      const {method,refundedOn}=Object.fromEntries(new FormData(event.currentTarget))
+      await submit({type:'refund',decline:true,acknowledged,operationId,reference:'Refund '+operationId,
+        revision:account.revision,amount:decimal(account.totalPaidCents),reason:conflictReason,method,refundedOn},
+        'Refund recorded. Request declined and saved under Cancelled Reservations.')
+    }}>
+      <strong>Refund amount {zar(account.totalPaidCents)}</strong>
+      <label>Refund date<input type="date" name="refundedOn" defaultValue={today} max={today} required/></label>
+      <label>Refund method<select name="method"><option>EFT</option><option>Cash</option><option>Card</option><option>Other</option></select></label>
+      <div><b>Reason</b> · {conflictReason}.</div>
+      <label className="refund-ack"><input type="checkbox" required checked={acknowledged}
+        onChange={event=>setAcknowledged(event.target.checked)}/>I confirm that the customer has been refunded.</label>
+      {error && <span role="alert">{error}</span>}
+      <button className="danger" disabled={busy || !acknowledged}>{busy ? 'Recording…' : title}</button>
+      <button type="button" className="secondary" disabled={busy} onClick={close}>Back</button>
+    </form>
+  </dialog>
+}
+
+export function ConflictAction({account,submit,busy,error}) {
+  const [open,setOpen]=useState(false)
+  if (!account.totalPaidCents) return <button type="button" className="danger conflict-action"
+    onClick={()=>{
+      if (window.confirm('Decline this request? No refund is due.')) {
+        submit({type:'decline',conflict:true},'Request declined and saved under Cancelled Reservations.')
+      }
+    }}>Decline Booking</button>
+  return <>
+    <button type="button" className="danger conflict-action" onClick={()=>setOpen(true)}>Refund &amp; Decline Booking</button>
+    {open && <RefundDeclineDialog account={account} submit={submit} busy={busy} error={error} close={()=>setOpen(false)}/>}
+  </>
+}
+
+export function PaymentDialog({refund, manualStatus, confirmationBlock, total, amount, remaining, shortcut, combine, reference, submit, close, busy, error}) {
+  const {dialog,today}=usePaymentDialog()
+  const unpaid = manualStatus && amount === 0
+  const title = refund ? 'Record refund' : unpaid ? 'Confirm Booking Details' : 'Confirm Payment'
   return <dialog ref={dialog} aria-label={title} onCancel={event => {
     event.preventDefault()
     if (!busy) close()
   }}>
     <h3>{title}</h3>
     {refund && <p>Up to {zar(refund.totalPaidCents)}. Record money already returned. No bank transfer will be made.</p>}
-    {combine && <p>This will also confirm the booking and block the dates.</p>}
+    {manualStatus === 'pending' && <p>{unpaid ? 'This will save the booking as pending.' :
+      'This will record the payment and save the booking as pending.'} The dates will remain available.</p>}
+    {combine && <p>This will confirm the booking and reserve the selected dates.</p>}
     <form onSubmit={async event => {
       event.preventDefault()
       const fields = Object.fromEntries(new FormData(event.currentTarget))
+      if (unpaid) {
+        await submit(null)
+        return
+      }
       if (refund) {
         if (await submit({type:'refund', revision:refund.revision, ...fields}, 'Refund recorded.')) close()
         return
       }
-      if (await submit({type: 'payment', ...fields, ...(shortcut ? {shortcut} : {}),
+      if (await submit({type: 'payment', ...fields, amount:decimal(amount), reference, ...(shortcut ? {shortcut} : {}),
         ...(combine ? {confirmBooking: true} : {})}, combine ? 'Payment recorded. Reservation confirmed.' : 'Payment recorded.')) close()
     }}>
-      <label>{refund ? 'Refund' : 'Payment'} amount (ZAR)<input name="amount" inputMode="decimal" readOnly={!!shortcut}
-        defaultValue={decimal(amount)} pattern="[0-9]+([.][0-9]{1,2})?" required /></label>
-      <label>Payment method<select name="method"><option>EFT</option><option>Cash</option><option>Card</option><option>Other</option></select></label>
-      <label>{refund ? 'Transaction reference' : 'Payment reference'}<input name="reference" required maxLength="250" /></label>
-      <label>{refund ? 'Refund date' : 'Date received'}<input name={refund ? 'refundedOn' : 'receivedOn'} type="date" defaultValue={today} max={today} required /></label>
-      {refund && <label>Refund reason<input name="reason" required maxLength={250} /></label>}
-      {error && <span role="alert">{error}</span>}
-      <div><button disabled={busy}>{busy ? 'Saving…' : 'Confirm'}</button>
+      {unpaid ? <dl className="confirmation-amounts">
+        <div><dt>Total booking price</dt><dd>{zar(total)}</dd></div>
+        <div><dt>Payment received</dt><dd>{zar(0)}</dd></div>
+        <div><dt>Outstanding balance</dt><dd>{zar(total)}</dd></div>
+        <div><dt>Booking date</dt><dd>{today}</dd></div>
+      </dl> : <>
+        {refund ? <label>Refund amount (ZAR)<input name="amount" inputMode="decimal"
+          pattern="[0-9]+([.][0-9]{1,2})?" required /></label> :
+          <label>Payment amount (R)<input name="amount" readOnly value={decimal(amount)} /></label>}
+        <label>{refund ? 'Refund date' : 'Date received'}<input name={refund ? 'refundedOn' : 'receivedOn'} type="date" defaultValue={today} max={today} required /></label>
+        {remaining != null && <strong className="remaining">Remaining balance after payment {zar(remaining)}</strong>}
+        <label>Payment method<select name="method"><option value="EFT">Bank transfer (EFT)</option><option>Cash</option><option>Card</option><option>Other</option></select></label>
+        {refund && <>
+          <label>Transaction reference<input name="reference" required maxLength={250} /></label>
+          <label>Refund reason<input name="reason" required maxLength={250} /></label>
+        </>}
+      </>}
+      {(confirmationBlock || error) && <span role="alert">{confirmationBlock || error}</span>}
+      <div className="confirmation-actions"><button disabled={busy || !!confirmationBlock}>{busy ? 'Saving…' : 'Confirm'}</button>
         <button type="button" className="secondary" disabled={busy} onClick={close}>Back</button></div>
     </form>
   </dialog>
@@ -48,15 +125,22 @@ function PaymentDialog({refund, amount, shortcut, combine, submit, close, busy, 
 export function RefundControl({account, submit, busy, error, dirty}) {
   const [open, setOpen] = useState(false)
   return <Option title="Record Refund">
+    {!account.totalPaidCents ? <p>No payments available to refund.</p> : <>
     <p>Available to refund · {zar(account.totalPaidCents)}</p>
-    <button type="button" className="secondary" disabled={dirty} onClick={() => setOpen(true)}>Enter refund details</button>
+    <button type="button" className="danger" disabled={dirty} onClick={() => setOpen(true)}>Enter refund details</button>
     {open && <PaymentDialog refund={account} submit={submit} busy={busy} error={error} close={() => setOpen(false)} />}
+    </>}
   </Option>
 }
 
-export default function DepositControls({account, setDirty, submit, busy, error, pending, priceVerified, children}) {
+export default function DepositControls({account, setDirty, submit, busy, error, pending, priceVerified, confirmationBlock, primary, children}) {
   const [draft, setDraft] = useState(null)
   const [popup, setPopup] = useState(null)
+  const [part,setPart] = useState('')
+  const [reference,setReference] = useState('')
+  const balance = account.outstandingCents
+  const cents = hundredths(part)
+  const valid = cents > 0 && cents <= balance
   const due = remainingDeposit(account)
   const total = account.agreedTotalCents
   const input = draft ? requirement(total, draft.unit, hundredths(draft.text)) : account
@@ -65,28 +149,32 @@ export default function DepositControls({account, setDirty, submit, busy, error,
     setDirty(true)
     setDraft({unit, text})
   }
-  const blocked = !!draft || (pending && !priceVerified)
+  const blocked = !!draft || (pending && (!priceVerified || !!confirmationBlock))
   return <>
     {account.outstandingCents > 0 && <>
-      <div className="quick-pay">
+      {pending && <div className="quick-pay">
         {!!due && <button type="button" disabled={blocked}
-          onClick={() => setPopup({amount: due, shortcut: 'deposit', combine: pending})}>
-          {pending ? 'Deposit Received – Confirm Booking' : 'Deposit Received'}
-        </button>}
+          onClick={() => setPopup({amount:due, shortcut:'deposit', combine:true})}>Deposit Received – Confirm Booking</button>}
         <button type="button" disabled={blocked}
-          onClick={() => setPopup({amount: account.outstandingCents, shortcut: 'full', combine: pending})}>
-          {pending ? 'Full Payment Received – Confirm Booking' : 'Full Payment Received'}
-        </button>
+          onClick={() => setPopup({amount:balance, shortcut:'full', combine:true})}>Full Payment Received – Confirm Booking</button>
+      </div>}
+      <div className={pending ? 'pending-part' : 'collect-payment'}>
+        {!pending && <label>Outstanding Payment (R)<input value={decimal(balance)} readOnly /></label>}
+        <label>Part Payment (R)<input inputMode="decimal" value={part} aria-invalid={!!part && !valid}
+          onChange={event=>setPart(event.target.value)} /></label>
+        {!pending && <button type="button" disabled={blocked}
+          onClick={()=>setPopup({amount:balance, shortcut:'full'})}>Full Payment Received</button>}
+        <button type="button" className="part" disabled={!!draft || !valid}
+          onClick={()=>setPopup({amount:cents})}>Part Payment Received</button>
       </div>
-      <small>{productionFinance ? 'Check delivery status under Invoices.' : import.meta.env.MODE === 'owner-review' ? 'Test capture only. No emails sent.' : 'Emails are captured locally only.'}</small>
+      {part && !valid && <small role="alert">Enter a positive amount up to {zar(balance)} with at most two decimal places.</small>}
+      {pending && <small>Part Payment Received records money only. It does not reserve dates.</small>}
+      <PaymentReference value={reference} onChange={setReference}/>
+      {pending && <small>{productionFinance ? 'Check delivery status under Invoices.' : import.meta.env.MODE === 'owner-review' ? 'Test capture only. No emails sent.' : 'Emails are captured locally only.'}</small>}
     </>}
+    {primary}
     <PaymentOptions>
-      {account.outstandingCents > 0 && <Option title="Record Custom Payment">
-        <button type="button" disabled={!!draft} className="secondary"
-          onClick={() => setPopup({amount: null})}>Custom payment</button>
-        {pending && <small> Records money only. Dates remain available.</small>}
-      </Option>}
-      <Option title="Adjust Deposit" summary={draft ? 'Unsaved changes' : undefined}>
+      {pending && <Option title="Adjust Deposit" summary={draft ? 'Unsaved changes' : undefined}>
         <form onSubmit={event => {
           event.preventDefault()
           if (!draft || !input) return
@@ -107,9 +195,11 @@ export default function DepositControls({account, setDirty, submit, busy, error,
             <button type="button" className="secondary" onClick={() => {setDirty(false); setDraft(null)}}>Discard</button>
           </>}
         </form>
-      </Option>
+      </Option>}
       {children}
     </PaymentOptions>
-    {popup && <PaymentDialog {...popup} busy={busy} error={error} submit={submit} close={() => setPopup(null)} />}
+    {/* One fallback per account revision also protects retries before the refreshed balance arrives. */}
+    {popup && <PaymentDialog {...popup} confirmationBlock={popup.combine ? confirmationBlock : undefined} remaining={balance-popup.amount}
+      reference={reference.trim() || 'Receipt '+account.revision} busy={busy} error={error} submit={submit} close={() => setPopup(null)} />}
   </>
 }

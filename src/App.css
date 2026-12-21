@@ -221,19 +221,43 @@
 
 /* Figtree Craft Stall footer banner */
 
-.figtree-image-banner {
-  width: 100%;
-  max-width: 1000px;
-  margin: 15px auto;
-  padding: 0;
-  overflow: hidden;
+.figtree-strip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(14px, 2vw, 28px);
+  margin: 18px 2% 24px;
+  padding: 14px 18px;
+  border: 1px solid #d6dac3;
+  border-radius: 12px;
+  color: #43522f;
+  background: linear-gradient(105deg, #eef0de, #fffbef 38%, #faf6e9 65%, #e8eddc);
 }
-
-.figtree-banner-image {
-  display: block;
-  width: 100%;
-  height: auto;
-  object-fit: contain;
+.figtree-strip img { border-radius: 50%; mix-blend-mode: multiply; }
+.figtree-strip h2 { font: 600 clamp(20px, 2vw, 25px)/1.2 Georgia, serif; margin: 0; color: inherit; }
+.figtree-strip p { font: italic 16px/1.35 Georgia, serif; color: #5e694f; margin: 2px 0 0; }
+.figtree-strip a {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 8px 18px;
+  margin-left: clamp(8px, 4vw, 60px);
+  border-radius: 24px;
+  background: #576736;
+  color: #fffef4;
+  text-decoration: none;
+  font: 600 15px/1.2 Georgia, serif;
+  white-space: nowrap;
+}
+.figtree-strip a:hover { background: #414f27; }
+.figtree-strip a:focus-visible { outline: 3px solid #414f27; outline-offset: 3px; }
+@media (max-width: 550px) {
+  .figtree-strip { gap: 9px; padding: 12px 6px; margin: 14px 1%; }
+  .figtree-strip img { width: 42px; height: 42px; }
+  .figtree-strip h2 { font-size: clamp(16px, 5vw, 20px); }
+  .figtree-strip p { font-size: 14px; }
+  .figtree-strip a { margin: 0; padding: 8px 10px; font-size: 14px; gap: 4px; }
 }
 
 /* Live availability calendar colours */
@@ -496,14 +520,6 @@
     max-width: 420px;
   }
 
-  /* Figtree banner */
-
-  .figtree-image-banner {
-    width: calc(100% - 48px);
-    max-width: 1280px;
-    margin: 20px auto 30px;
-    border-radius: 14px;
-  }
 }
 
 /* Smaller laptop screens */

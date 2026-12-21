@@ -1,10 +1,11 @@
 import {zar} from '../utils/zar.js'
-import {terms as calculateTerms} from '../../functions/pricing.js'
-import {Method} from './VatSettings.jsx'
-import Bill from './Bill.jsx'
+import {manualAmounts} from '../utils/manualBooking.js'
+import {PaymentDialog, PaymentReference} from './DepositControls.jsx'
+import {Line} from './Bill.jsx'
+import './ManualReservation.css'
 import ManualCalendar from './ManualCalendar.jsx'
 
-import {financeEnabled} from '../firebase.js'
+import {financeEnabled, ownerReview} from '../firebase.js'
 import {finance} from '../utils/adminFinance.js'
 import {useState, useEffect, useRef} from 'react'
 import {createConfirmedReservation} from '../utils/availabilityFirestore'
@@ -12,8 +13,8 @@ import {isStayBlocked} from '../utils/bookingAvailability'
 
 import {loadPricing, quotation} from '../utils/pricing.js'
 
-import {defaultDepositBps, requirement} from '../../functions/deposit.js'
-import {decimal, hundredths} from '../utils/depositInput.js'
+import {defaultDepositBps} from '../../functions/deposit.js'
+import {decimal} from '../utils/depositInput.js'
 
 const initialForm = {
   guestName: '',
@@ -25,24 +26,22 @@ const initialForm = {
   notes: ''
 }
 
-function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [], onSaved, onCancel}) {
+function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings, pending, today, availabilityError, onSaved, onCancel}) {
   const submission = useRef(null)
   const [form, setForm] = useState({...initialForm})
-  const [override, setOverride] = useState(null)
-  const method = override?.version === pricingVersion ? override?.method : undefined
-  const standardDeposit = {unit:'percentage',text:decimal(defaultBps ?? defaultDepositBps)}
-  const [overrideDeposit,setDraft] = useState(null)
-  const draft = overrideDeposit ?? standardDeposit
+  const lock = useRef(false)
+  const [reference,setReference] = useState('')
+  const [dialog, setDialog] = useState(null)
   const [saving, setSaving] = useState(false)
-  const [agreedPrice, setAgreedPrice] = useState('')
+  const [interrupted, setInterrupted] = useState(false)
+  const [agreedPrice, setAgreedPrice] = useState(null)
+  const [depositDraft, setDepositDraft] = useState(null)
+  const [paymentChoice, setPaymentChoice] = useState(null)
+  const [approved, setApproved] = useState(false)
   const [error, setError] = useState('')
 
   const updateField = (event) => {
     const {name, value} = event.target
-
-    if (['checkIn', 'checkOut', 'guests'].includes(name)) {
-      setAgreedPrice('')
-    }
 
     setForm((current) => ({
       ...current,
@@ -111,413 +110,230 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings = [],
     }
   }
 
-  const total = quote?.total ?? 0
+  const standard = quote?.snapshot.grossCents
+  const price = agreedPrice ?? decimal(standard)
+  const bps = defaultBps ?? defaultDepositBps
+  const unpaid = quote && manualAmounts(quote.snapshot, price, '0', bps)
+  const paid = depositDraft ?? decimal(unpaid?.required)
+  const candidate = quote && manualAmounts(quote.snapshot, price, paid, bps)
+  const paymentKey = JSON.stringify([price, paid, bps, form.checkIn, form.checkOut, form.guests, quote?.snapshot.version])
+  // A new quote must never revive an earlier acknowledgement.
+  if (paymentChoice && paymentChoice.key !== paymentKey) setPaymentChoice(null)
+  const selected = paymentChoice?.key === paymentKey ? paymentChoice.kind : null
+  const amounts = candidate?.error || selected === 'deposit' ? candidate :
+    selected === 'full' ? manualAmounts(quote.snapshot, price, decimal(unpaid.total), bps) : unpaid
 
-  const finalPrice = agreedPrice.trim() === ''
-    ? total
-    : Number(agreedPrice)
-
-  const validFinalPrice =
-    Number.isInteger(finalPrice) &&
-    finalPrice >= 0 &&
-    finalPrice <= 15000000
-
-  const complimentary = finalPrice === 0
-  const unit = complimentary ? 'percentage' : draft.unit
-  const value = complimentary ? 0 : hundredths(draft.text)
-  const vat = pricing?.settings.vat
-  const agreement = calculateTerms(finalPrice, vat, pricing?.settings.version, vat?.enabled ? method : undefined)
-  const deposit = requirement(agreement?.grossCents, unit, value)
-  const waiver = !complimentary && deposit?.requiredDepositCents === 0
-
-  const handleSubmit = async (event) => {
-    event.preventDefault()
-    if (saving || vatDirty) return
+  function acknowledge(kind) {
+    setPaymentChoice(kind ? {kind, key:paymentKey} : null)
+    setApproved(false)
     setError('')
+  }
+  const {total, received, required, outstanding, percent} = amounts ?? {}
+  const complimentary = total === 0
+  const conflict = nights > 0 && isStayBlocked(bookings, form.checkIn, form.checkOut)
+  const invalid = !!(saving || vatDirty || availabilityError || !quote || quoteError || pricingError ||
+    amounts?.error || conflict || form.checkIn < today || interrupted)
+  const below = financeEnabled && received < required
+  const approvalKey = JSON.stringify([form.guestName, form.checkIn, form.checkOut, total, received, required])
+  const authorised = below && approved === approvalKey
 
-    if (!form.guestName.trim()) {
-      setError('Please enter a guest name.')
+  async function save(confirm, payment) {
+    if (invalid || lock.current || Boolean(payment) !== (received > 0) || (confirm && below && !authorised) ||
+        (received > 0 && payment?.amount !== decimal(received))) {
+      setDialog(null)
+      setError('Review the dates, payment and authorisation before saving.')
       return
     }
-
-    if (!form.checkIn || !form.checkOut || nights < 1) {
-      setError('Please select valid arrival and departure dates.')
-      return
-    }
-
-    const guests = Number(form.guests)
-
-    if (!Number.isInteger(guests) || guests < 1 || guests > 5) {
-      setError('Please select between 1 and 5 guests.')
-      return
-    }
-
-    
-            const conflict = isStayBlocked(
-            bookings,
-            form.checkIn,
-            form.checkOut
-            )
-
-            if (conflict) {
-            setError(
-                'These dates overlap an existing confirmed reservation ' +
-                'or an active pending booking.'
-            )
-            return
-            }
-
-
-    if (!quote || quoteError || pricingError) {
-      setError(quoteError || pricingError || 'Pricing is not ready.')
-      return
-    }
-
-    if (!validFinalPrice) {
-      setError('Please enter a valid final reservation price.')
-      return
-    }
-
-    const fields = new FormData(event.currentTarget)
-    const terms = {
-      unit, value, complimentary: fields.has('complimentary'),
-      zeroApproved: fields.has('zeroApproved'), reason: fields.get('reason')?.trim() || ''
-    }
-    if (financeEnabled && (!deposit || (waiver && !terms.reason))) {
-      setError('Review the required deposit and any exception reason.')
-      return
-    }
-
+    lock.current = true
     setSaving(true)
-
+    setError('')
     try {
-                const latestPricing = await loadPricing()
-
-      const latestQuote = quotation(
-        form.checkIn,
-        form.checkOut,
-        guests,
-        latestPricing.settings,
-        latestPricing.seasons
-      )
-
+      const latestPricing = await loadPricing()
+      const latestQuote = quotation(form.checkIn, form.checkOut, form.guests,
+        latestPricing.settings, latestPricing.seasons)
       setPricing(latestPricing)
-
-
       if (JSON.stringify(latestQuote) !== JSON.stringify(quote)) {
+        setDialog(false)
         setError('Pricing has changed. Review the updated price before saving.')
         return
       }
-
-      if (!window.confirm(
-        financeEnabled ? 'Save this pending request for ' + zar(agreement.grossCents) +
-          (agreement.enabled ? ' including VAT of ' + zar(agreement.vatCents) : ' with VAT disabled') +
-          '? Dates remain available until confirmation.' :
-        `Confirm reservation for ${zar(finalPrice * 100)} and block the selected dates?`
-      )) {
+      const details = {...form, originalQuotedTotal: quote.total, agreedTotal: amounts.base}
+      if (!financeEnabled) {
+        if (confirm && received === 0) {
+          await createConfirmedReservation(details)
+          onSaved({message:'Reservation confirmed.'})
+        }
         return
       }
 
-      const details = {
-        originalQuotedTotal: latestQuote.total,
-        agreedTotal: finalPrice,
-            guestName: form.guestName,
-            email: form.email,
-            phone: form.phone,
-            checkIn: form.checkIn,
-            checkOut: form.checkOut,
-            guests,
-            notes: form.notes
-      }
-      if (financeEnabled) {
-        Object.assign(details, terms, {version:quote.snapshot.version, method:agreement.method})
-        const key = JSON.stringify(details)
-        if (submission.current?.key !== key) submission.current = {key, id: crypto.randomUUID()}
-        const {id} = submission.current
-        await finance({...details, type: 'manual', source: 'bookingRequests', sourceId: id, operationId: id})
-        submission.current = null
-      } else {
-        await createConfirmedReservation(details)
-      }
-
-      setForm({...initialForm})
-      setAgreedPrice('')
-      setOverride(null)
-      setDraft(null)
-      onSaved?.()
+      const request = {...details, type:'manual', source:'bookingRequests',
+        version:quote.snapshot.version, method:amounts.agreement.method,
+        unit:'percentage', value:amounts.value, complimentary, zeroApproved:false, reason:'',
+        manualStatus:confirm ? 'confirmed' : 'pending', belowApproved:confirm && authorised,
+        receipt:payment ? {amount:payment.amount, reference:payment.reference.trim(),
+          method:payment.method, receivedOn:payment.receivedOn} : null}
+      const key = JSON.stringify(request)
+      if (submission.current?.key !== key) submission.current = {key, id:crypto.randomUUID()}
+      const sourceId = submission.current.id
+      const result = await finance({...request, sourceId, operationId:sourceId})
+      const status = confirm ? 'Reservation confirmed.' : 'Saved as pending. Dates remain available.'
+      onSaved({bookingId:result.bookingId, message:(payment ? 'Payment recorded. ' : '') + status})
+      return true
     } catch (err) {
-      console.error('Manual reservation failed:', err)
-      setError(financeEnabled ? err.message : 'Could not save the reservation. Check Firebase permissions.')
+      setDialog(false)
+      const uncertain = financeEnabled && !['functions/failed-precondition','functions/invalid-argument',
+        'functions/permission-denied','functions/unauthenticated'].includes(err.code)
+      if (uncertain) setInterrupted(true)
+      setError(uncertain ? 'Save could not be verified. Check bookings and payment history before trying again.' :
+        financeEnabled ? err.message : 'Could not save. Check availability and permissions.')
     } finally {
+      lock.current = false
       setSaving(false)
     }
   }
 
-  const fieldStyle = {
-    width: '100%',
-    padding: '11px',
-    border: '1px solid #b7ddf6',
-    borderRadius: '7px',
-    boxSizing: 'border-box',
-    fontSize: '15px'
+  function handleSubmit(event) {
+    event.preventDefault()
+    if (invalid) return
+    setError('')
+    const confirm = event.nativeEvent.submitter?.value === 'confirm'
+    if (!form.guestName.trim()) return setError('Please enter a guest name.')
+    if ((!confirm && !financeEnabled) || (confirm && below && !authorised)) return
+    setDialog({status:confirm ? 'confirmed' : 'pending', key:paymentKey})
   }
 
-  const labelStyle = {
-    display: 'block',
-    marginBottom: '14px',
-    fontWeight: 'bold'
+  function selectDates(checkIn, checkOut) {
+    setForm(current => ({...current, checkIn, checkOut}))
+    setError('')
   }
 
-  const buttonStyle = {
-    background: '#082f6d',
-    color: 'white',
-    border: 'none',
-    borderRadius: '7px',
-    padding: '12px 18px',
-    cursor: 'pointer'
-  }
-
-  return (
-    <section>
-      <h2>Add Manual Reservation</h2>
-
-      <p>
-        Enter a telephone, WhatsApp or walk-in reservation.
-      </p>
-
-      <form onSubmit={handleSubmit}>
-        <label style={labelStyle}>
-          Guest name *
-          <input
-            style={fieldStyle}
-            name="guestName"
-            value={form.guestName}
-            onChange={updateField}
-            maxLength={120}
-            required
-          />
-        </label>
-
-        <label style={labelStyle}>
-          Email address
-          <input
-            style={fieldStyle}
-            type="email"
-            name="email"
-            value={form.email}
-            onChange={updateField}
-            maxLength={254}
-          />
-        </label>
-
-        <label style={labelStyle}>
-          Telephone number
-          <input
-            style={fieldStyle}
-            type="tel"
-            name="phone"
-            value={form.phone}
-            onChange={updateField}
-            maxLength={40}
-          />
-        </label>
-
-        {financeEnabled && <ManualCalendar bookings={bookings} checkIn={form.checkIn}
-          checkOut={form.checkOut} select={(checkIn, checkOut) => {
-            setForm(current => ({...current, checkIn, checkOut}))
-            setAgreedPrice('')
-            setError('')
-          }} />}
-        <label style={labelStyle}>
-          Check-in date *
-          <input
-            style={fieldStyle}
-            type="date"
-            name="checkIn"
-            value={form.checkIn}
-            onChange={updateField}
-            required
-          />
-        </label>
-
-        <label style={labelStyle}>
-          Check-out date *
-          <input
-            style={fieldStyle}
-            type="date"
-            name="checkOut"
-            value={form.checkOut}
-            min={form.checkIn || undefined}
-            onChange={updateField}
-            required
-          />
-        </label>
-
-        <label style={labelStyle}>
-          Number of guests *
-          <select
-            style={fieldStyle}
-            name="guests"
-            value={form.guests}
-            onChange={updateField}
-          >
-            {[1, 2, 3, 4, 5].map((number) => (
-              <option key={number} value={number}>
-                {number}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label style={labelStyle}>
-          Reservation notes
-          <textarea
-            style={fieldStyle}
-            name="notes"
-            value={form.notes}
-            onChange={updateField}
-            maxLength={2000}
-            rows={3}
-          />
-        </label>
-
-        <div className="billing-section" style={{
-          padding: '16px',
-          background: '#eef7fd',
-          borderRadius: '8px',
-          marginBottom: '18px'
-        }}>
-          <h3 style={{margin:0}}>Booking Summary</h3>
-          <small>{nights} {nights === 1 ? 'night' : 'nights'} · {form.guests} {Number(form.guests) === 1 ? 'guest' : 'guests'}</small>
-
-          {!pricing && !pricingError && (
-            <p>Loading current pricing...</p>
-          )}
-
-          {(pricingError || quoteError) && (
-            <p role="alert" style={{color: '#b00020'}}>
-              {pricingError || quoteError}
-            </p>
-          )}
-
-          {pricingError && <button type="button" onClick={() => {setPricingError(''); retryPricing(n => n + 1)}}>Retry pricing</button>}
-          {quote && !pricingError && <>
-            <Bill snapshot={agreement && {...agreement, ...deposit}} deposit={financeEnabled && !!deposit} />
-            {financeEnabled && !deposit && <p role="alert">Check the agreed price and deposit under adjustments.</p>}
-            {financeEnabled && !vat?.enabled && <small>VAT disabled in saved pricing</small>}
-            <details className="manual-adjustments">
-              <summary>{financeEnabled ? 'Adjust price, deposit and VAT settings' : 'Adjust accommodation price'}</summary>
-              <p>Calculated base price: {zar(total * 100)}</p>
-              {Number(form.guests) === 1 && (
-                <p>Minimum nightly charge applies for two guests.</p>
-              )}
-
-              <label style={labelStyle}>
-                Final agreed price (R) {vat?.enabled && '— base before VAT calculation'}
-                <input
-                  type="number"
-                  style={fieldStyle}
-                  min={0}
-                  max={15000000}
-                  step={1}
-                  value={agreedPrice}
-                  placeholder={String(total)}
-                  disabled={saving}
-                  onChange={event => {
-                    setAgreedPrice(event.target.value)
-                    setError('')
-                  }}
-                />
-              </label>
-
-              <p>
-                Leave empty to use the calculated price,
-                or enter the amount agreed with the guest. Enter R0 for complimentary accommodation.
-              </p>
-
-              {validFinalPrice && (
-                <>
-                  {finalPrice !== total && (
-                    <p>
-                      {finalPrice < total
-                        ? 'Negotiated discount: '
-                        : 'Additional charge: '}
-                      {zar(Math.abs(total - finalPrice) * 100)}
-                    </p>
-                  )}
-
-                  {vat?.enabled && <Method value={method ?? vat.method}
-                    onChange={method => setOverride({version:pricingVersion, method})} />}
-                  {financeEnabled && <section>
-                    <h3>Required Deposit</h3>
-                    <label style={labelStyle}>
-                      Deposit percentage (%)
-                      <input style={fieldStyle} inputMode="decimal" disabled={saving || complimentary}
-                        value={!complimentary && unit === 'percentage' ? draft.text : decimal(deposit?.depositBps)}
-                        onChange={e => setDraft({unit: 'percentage', text: e.target.value})} />
-                    </label>
-                    <label style={labelStyle}>
-                      Deposit amount (ZAR)
-                      <input style={fieldStyle} inputMode="decimal" disabled={saving || complimentary}
-                        value={unit === 'amount' ? draft.text : decimal(deposit?.requiredDepositCents)}
-                        onChange={e => setDraft({unit: 'amount', text: e.target.value})} />
-                    </label>
-                    {!deposit && <p role="alert">Use 0–100% or an amount within the final price, up to two decimals.</p>}
-                    {complimentary && <label style={labelStyle}>
-                      <input type="checkbox" name="complimentary" required disabled={saving} /> I approve complimentary accommodation
-                    </label>}
-                    {waiver && <>
-                      <label style={labelStyle}>
-                        <input type="checkbox" name="zeroApproved" required disabled={saving} /> I approve a zero-deposit exception
-                      </label>
-                      <label style={labelStyle}>Reason (required)
-                        <input style={fieldStyle} name="reason" required maxLength={250} disabled={saving} />
-                      </label>
-                    </>}
-                  </section>}
-                </>
-              )}
-            </details>
-            <details>
-              <summary>Nightly price breakdown</summary>
-              {quote.breakdown.map(night => <p key={night.date}>
-                {night.date} · {night.season} · {zar(night.nightlyRate * 100)} × {night.chargeableGuests}
-                {' = '}{zar(night.total * 100)}
-              </p>)}
-            </details>
+  return <section className="manual-page">
+    <div className="manual-header">
+      <button type="button" onClick={onCancel} disabled={saving} autoFocus>← Back to Dashboard</button>
+      <h1>Add Manual Reservation</h1>
+    </div>
+    {ownerReview && <p className="admin-notice">Owner review · TEST bookings only · No emails sent</p>}
+    <form onSubmit={handleSubmit}>
+      <fieldset disabled={saving || interrupted}>
+        <section className="manual-guest">
+          <h2>Guest Details</h2>
+          <label>Guest Name *
+            <input name="guestName" value={form.guestName} onChange={updateField} maxLength={120} required />
+          </label>
+          <div className="manual-pair">
+            <label>Email Address
+              <input type="email" name="email" value={form.email} onChange={updateField} maxLength={254}/>
+            </label>
+            <label>Telephone Number
+              <input type="tel" name="phone" value={form.phone} onChange={updateField} maxLength={40}/>
+            </label>
+          </div>
+        </section>
+        <section className="manual-stay">
+          <h2>Reservation Details</h2>
+          <ManualCalendar bookings={bookings} pending={pending} today={today} unavailable={!!availabilityError}
+            checkIn={form.checkIn} checkOut={form.checkOut} select={selectDates} />
+          <div className="manual-pair manual-dates">
+            <label>Check-in *
+              <input type="date" name="checkIn" min={today} required value={form.checkIn}
+                onChange={e=>selectDates(e.target.value, e.target.value < form.checkOut ? form.checkOut : '')}/>
+            </label>
+            <label>Check-out *
+              <input type="date" name="checkOut" min={form.checkIn || today} required value={form.checkOut}
+                onChange={e=>selectDates(form.checkIn,e.target.value)}/>
+            </label>
+          </div>
+          {availabilityError && <p role="alert">Waiting for availability. Check your connection before booking.</p>}
+          {conflict && <p role="alert">These dates overlap a confirmed stay. Choose different dates.</p>}
+          {form.checkIn && form.checkIn < today && <p role="alert">Choose today or a later arrival.</p>}
+          {form.checkOut && form.checkOut <= form.checkIn && <p role="alert">Check-out must be after check-in.</p>}
+          <div className="guest-stepper" role="group" aria-label="Guests">
+            <strong>Guests</strong>
+            <button type="button" aria-label="Remove guest" disabled={form.guests<=1}
+              onClick={()=>setForm({...form,guests:form.guests-1})}>−</button>
+            <output>{form.guests}</output>
+            <button type="button" aria-label="Add guest" disabled={form.guests>=5}
+              onClick={()=>setForm({...form,guests:form.guests+1})}>+</button>
+          </div>
+          <details>
+            <summary>Reservation Notes <small>(optional)</small></summary>
+            <textarea name="notes" aria-label="Reservation Notes" value={form.notes}
+              onChange={updateField} maxLength={2000} rows={3}/>
+          </details>
+        </section>
+        <section className="manual-summary billing-section">
+          <h2>Booking Summary</h2>
+          {!pricing && !pricingError && <p>Loading pricing…</p>}
+          {(pricingError || quoteError) && <p role="alert">{pricingError || quoteError}</p>}
+          {pricingError && <button type="button" onClick={()=>{setPricingError(''); retryPricing(n=>n+1)}}>Retry pricing</button>}
+          {!quote && !quoteError && !pricingError && <p>Select your dates to see the standard price.</p>}
+          <div className="manual-pair">
+            <label>Agreed Price (R)
+              <input name="price" inputMode="decimal" required disabled={!quote}
+                value={price} onFocus={e=>e.target.select()} onChange={event=>{setAgreedPrice(event.target.value); setApproved(false); setError('')}}/>
+            </label>
+            <label>Deposit Paid (R)
+              <input name="paid" inputMode="decimal" required disabled={!financeEnabled || !quote}
+                value={paid} onFocus={e=>e.target.select()} onChange={event=>{setDepositDraft(event.target.value); setApproved(false); setError('')}}/>
+            </label>
+            {financeEnabled && <>
+              <button type="button" className="acknowledge full" aria-pressed={selected==='full'}
+                disabled={!amounts?.total} onClick={()=>acknowledge('full')}>Full Payment Received</button>
+              <button type="button" className="acknowledge deposit" aria-pressed={selected==='deposit'}
+                disabled={!candidate?.received} onClick={()=>acknowledge('deposit')}>Deposit Paid</button>
+            </>}
+          </div>
+          {financeEnabled && quote && !amounts?.error && !complimentary &&
+            <div className="payment-choice" role="status">
+              {selected ? <>
+                <strong>✓ {selected==='full' ? 'Full payment' : 'Deposit'} acknowledged</strong>
+                <button type="button" onClick={()=>acknowledge(null)}>Clear payment</button>
+              </> : <small>No payment selected. Choose a button above to record money received when saving.</small>}
+            </div>}
+          {received > 0 && <PaymentReference value={reference} onChange={setReference}/>}
+          {agreedPrice!==null && <button type="button" className="restore" onClick={()=>{setAgreedPrice(null); acknowledge(null)}}>Restore standard price</button>}
+          {amounts?.error && <p role="alert">{amounts.error}</p>}
+          <div className="bill" aria-live="polite">
+            <dl>
+              {amounts && !amounts.error && <>
+                <Line label="Total booking price" cents={total} tone="bill-total"
+                  note={amounts.agreement.enabled ? 'Includes VAT of '+zar(amounts.agreement.vatCents) : null} />
+                <div className="bill-line bill-paid"><dt>Payment received</dt>
+                  <dd>{zar(received)} <small>({percent}%)</small></dd>
+                </div>
+                <Line label="Outstanding balance" cents={outstanding} tone={'bill-total '+(outstanding?'bill-due':'bill-paid')} />
+              </>}
+            </dl>
+          </div>
+          {!financeEnabled && <p>Pending requests and payments require the finance environment.</p>}
+          {financeEnabled && amounts && !amounts.error && <>
+            {!complimentary && <small>Required deposit {zar(required)} ({amounts.value / 100}%)</small>}
+            <p className="manual-hint">Pending bookings do not reserve dates, even when payment has been received.</p>
+            {complimentary && <label className="approval"><input type="checkbox" required/> I approve complimentary accommodation</label>}
+            {below && <label className="approval"><input type="checkbox" checked={authorised}
+              onChange={event=>{setApproved(event.target.checked ? approvalKey : false);setError('')}}/>
+              I authorise confirmation with a deposit below the required amount.</label>}
           </>}
-        </div>
-
-        {error && (
-          <p role="alert" style={{color: '#b00020'}}>
-            {error}
-          </p>
-        )}
-
-        <div className="billing-section" style={{display: 'flex',gap: '12px',flexWrap: 'wrap'}}>
-          <button
-            type="submit"
-            style={buttonStyle}
-            disabled={saving || vatDirty || (financeEnabled && !deposit) || !quote || !validFinalPrice || Boolean(quoteError) || Boolean(pricingError)}
-          >
-            {saving ? 'Saving...' : financeEnabled ? 'Save pending request' : 'Save Reservation'}
-          </button>
-
-          <button
-            type="button"
-            onClick={onCancel}
-            disabled={saving}
-            style={{
-              ...buttonStyle,
-              background: '#687b8f'
-            }}
-          >
-            &#8592; Back to Dashboard
-          </button>
-        </div>
-      </form>
-    </section>
-  )
+          {quote && <details>
+            <summary>Nightly price breakdown</summary>
+            <p>{nights} {nights===1?'night':'nights'} × {form.guests} {form.guests===1?'guest':'guests'} · Standard price {zar(standard)}</p>
+            {quote.breakdown.map(night=><p key={night.date}>{night.date} · {night.season} · {zar(night.grossCents)}</p>)}
+          </details>}
+        </section>
+      </fieldset>
+      {error && <p role="alert">{error}</p>}
+      <div className="manual-actions">
+        <button type="submit" value="pending" disabled={invalid || !financeEnabled}>Save as Pending</button>
+        <button type="submit" value="confirm" disabled={invalid || (below && !authorised)}>Confirm Booking</button>
+      </div>
+    </form>
+    {dialog && dialog.key === paymentKey && <div className="payments">
+      <PaymentDialog amount={received} total={total} manualStatus={dialog.status} combine={dialog.status==='confirmed'}
+        reference={reference.trim() || 'Manual reservation'}
+        submit={payment=>save(dialog.status==='confirmed',payment)}
+        busy={saving} error={error} close={()=>setDialog(false)}/>
+    </div>}
+  </section>
 }
 
 export default ManualReservation

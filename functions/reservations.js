@@ -66,26 +66,45 @@ async function availability(tx, db, stay) {
   return tx.getAll(...refs)
 }
 
-export async function confirm(tx, db, snapshot, account, current, command, audit) {
-  const request = snapshot.data()
+// Use the same night locks as confirmation. Reads participate in the write
+// transaction so a cancellation or date change forces a fresh decision.
+export async function checkRequestConflict(tx, db, request, expected) {
+  const nights = await availability(tx, db, request)
+  const occupied = nights.find(night => night.exists)
+  if (!expected) {
+    check(!occupied, 'Dates no longer available. No payment recorded.')
+    return
+  }
+  const owner = occupied?.data()
+  check(owner?.status === 'confirmed' && owner.bookingId, 'Conflict changed. Review availability before declining.')
+  const stay = (await tx.get(db.collection('bookings').doc(owner.bookingId))).data()
+  check(stay?.status === 'confirmed' && stay.checkIn <= occupied.id && occupied.id < stay.checkOut,
+    'Conflict changed. Review availability before declining.')
+}
+
+export async function confirm(tx, db, snapshot, account, current, command, audit, newRequest = null) {
+  const request = newRequest ?? snapshot.data()
+  const authorised = newRequest && command.type === 'manual' && command.belowApproved === true
   check(request.status === 'pending' && !current.bookingId, 'Already processed')
   check(current.agreedTotalCents === 0 ? command.complimentary === true
     : !command.complimentary && (current.totalPaidCents === current.agreedTotalCents ||
-      remainingDeposit(current) === 0), 'Required deposit has not been met')
+      remainingDeposit(current) === 0 || authorised), 'Required deposit has not been met')
   const nights = await availability(tx, db, request)
-  check(nights.every(night => !night.exists), command.confirmBooking
-    ? 'Dates no longer available. No payment recorded. Use Advanced Payment Options → Custom payment to record money already received separately for resolution.'
+  check(nights.every(night => !night.exists), newRequest ? 'Dates no longer available. No booking or payment saved.' : command.confirmBooking
+    ? 'Dates no longer available. No payment recorded. Arrange alternative dates or decline this request.'
     : 'Dates no longer available. Payment remains recorded.')
   const booking = db.collection('bookings').doc()
   const {guestName, email, phone, guests, checkIn, checkOut, notes} = request
-  await schedule(tx,db,account,current,request,booking.id,command.operationId,audit,'confirm')
+  await schedule(tx,db,account,current,request,booking.id,command.operationId,audit,'confirm',null,newRequest ? current : null)
   tx.create(booking, {...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}),guestName, email, phone, guests, checkIn, checkOut, notes,
     status: 'confirmed', source: request.source === 'manual' ? 'manual' : 'request',
     requestId: snapshot.id, accountId: account.id, originalQuotedTotal: request.quotedTotal ?? null,
     agreedTotal: current.agreedTotalCents / 100, currency: 'ZAR',
     createdAt: audit.recordedAt, confirmedBy: audit.actorUid, complimentary: command.complimentary === true})
   for (const night of nights) tx.create(night.ref, {bookingId: booking.id, status: 'confirmed'})
-  tx.update(snapshot.ref, {status: 'accepted', bookingId: booking.id, accountId: account.id})
+  const accepted = {status: 'accepted', bookingId: booking.id, accountId: account.id}
+  if (newRequest) tx.create(snapshot.ref, {...request, ...accepted})
+  else tx.update(snapshot.ref, accepted)
   tx.update(account, {bookingId: booking.id, updatedAt: audit.recordedAt})
   return {bookingId: booking.id}
 }

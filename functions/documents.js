@@ -12,7 +12,7 @@ const jobRef = (db,id) => db.collection('documentJobs').doc(id)
 const documentRef = (db,id) => db.collection('issuedDocuments').doc(id)
 
 // The payment ledger is append-only. The commit timestamp bounds the history on every retry.
-export async function schedule(tx,db,account,current,stay,bookingId,operationId,audit,event,previous=null) {
+export async function schedule(tx,db,account,current,stay,bookingId,operationId,audit,event,previous=null,initialAccount=null) {
   const confirming = event === 'confirm'
   const business = await settings(tx,db)
   const production = productionStore(db)
@@ -31,6 +31,9 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
     const last = (await tx.get(counter)).data()?.last ?? 0
     requireValid(Number.isSafeInteger(last) && last >= 0 && last < Number.MAX_SAFE_INTEGER,'Invalid invoice sequence')
     reference = (db.databaseId === 'owner-review' ? 'TEST-' : '')+business.prefix+'-'+year+'-'+String(last+1).padStart(4,'0')
+    // Manual confirmation creates the account after all transaction reads,
+    // before applying the same invoice and delivery updates as any other stay.
+    if (initialAccount) tx.create(account,initialAccount)
     tx.set(counter,{last:last+1})
     tx.create(db.doc('invoices/'+reference),{accountId:account.id,bookingId,...audit})
     tx.update(account,{reference,deadline:due,customer,...(production ? {productionBooking:true} : {})})

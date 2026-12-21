@@ -81,6 +81,8 @@ function validateHistory(data) {
   }
 }
 
+export const conflictReason = 'Requested dates no longer available'
+
 export function validate(data) {
   requireValid(data && typeof data === 'object' && !Array.isArray(data), 'Expected an operation')
   const {source, sourceId, operationId, type} = data
@@ -109,6 +111,17 @@ export function validate(data) {
     }
   } else if (type === 'manual') {
     fields.push('complimentary', 'version', 'method')
+    if (data.manualStatus !== undefined) {
+      fields.push('manualStatus','belowApproved','receipt')
+      requireValid(['pending','confirmed'].includes(data.manualStatus) &&
+        typeof data.belowApproved === 'boolean', 'Choose pending or confirmed')
+      if (data.receipt !== null) {
+        const receipt = data.receipt
+        requireValid(receipt && Object.keys(receipt).every(key =>
+          ['amount','reference','method','receivedOn'].includes(key)), 'Invalid manual payment')
+        validate({...receipt, type:'payment', source, sourceId, operationId})
+      }
+    }
     requireValid(data.complimentary === (data.agreedTotal === 0), 'Explicit complimentary approval required')
     fields.push('guestName', 'email', 'phone', 'notes', 'guests', 'checkIn', 'checkOut',
       'agreedTotal', 'originalQuotedTotal')
@@ -128,6 +141,9 @@ export function validate(data) {
   } else if (type === 'confirm') {
     fields.push('complimentary')
     requireValid(typeof data.complimentary === 'boolean', 'Explicit approval required')
+  } else if (type === 'decline' && data.conflict !== undefined) {
+    fields.push('conflict')
+    requireValid(source === 'bookingRequests' && data.conflict === true, 'Expected conflicting request')
   } else if (['overview', 'inspect', 'cancel', 'decline'].includes(type)) {
     // No client-supplied financial fields.
   } else if (type === 'configure') {
@@ -144,7 +160,13 @@ export function validate(data) {
     validateHistory(data)
   } else if (type === 'refund') {
     fields.push('amount','reference','method','refundedOn','reason','revision')
-    requireValid(source === 'bookings' && validText(data.reason) && validText(data.reference)
+    if (source === 'bookingRequests') {
+      fields.push('decline','acknowledged')
+      requireValid(data.decline === true && data.acknowledged === true && validId(data.revision)
+        && data.reason === conflictReason && ['EFT','Cash','Card','Other'].includes(data.method),
+      'Confirm the external refund and decline of this request')
+    }
+    requireValid(validText(data.reason) && validText(data.reference)
       && validText(data.method) && (data.revision === null || validId(data.revision)),
     'Refund requires a booking, reason, reference, method and revision')
     cents(data.amount)

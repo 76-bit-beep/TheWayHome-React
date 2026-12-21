@@ -1,6 +1,4 @@
 import {zar} from '../utils/zar.js'
-import {useEffect, useState} from 'react'
-import {finance} from '../utils/adminFinance.js'
 import {position} from '../../functions/deposit.js'
 
 const labels = {
@@ -10,40 +8,23 @@ const labels = {
   unset: 'Deposit requirement unset'
 }
 
-export function Status({account, archived}) {
+export default function FinancialStatus({account, archived, conflict, compact = false}) {
+  if (account === undefined) return <span>Checking payments…</span>
+  if (!account) return <span>Payments unavailable</span>
+  if (conflict) return <span className="finance-state">
+    {account.totalPaidCents > 0 ? zar(account.totalPaidCents)+' refundable'
+      : account.totalRefundedCents > 0 ? 'Fully refunded' : 'No payment received'}
+  </span>
   const state = position(account)
   if (archived && state !== 'unknown') return <span className="finance-state unknown">
     {zar(account.totalPaidCents)} retained{account.totalRefundedCents > 0 && ' · ' + zar(account.totalRefundedCents) + ' refunded'}
   </span>
-  const label = account.requiredDepositCents == null && account.outstandingCents > 0
+  const label = account.belowDepositAuthorised && ['waiting','partial'].includes(state)
+    ? 'Reduced deposit authorised' : account.requiredDepositCents == null && account.outstandingCents > 0
     ? (account.totalPaidCents ? 'Partially paid' : 'Unpaid') : labels[state]
   return <span className={'finance-state ' + state}>
     {account.totalRefundedCents && !account.totalPaidCents ? 'Fully refunded' : account.zeroApproved && !account.totalPaidCents ? 'Deposit waived – awaiting full payment' : label}
-    {account.outstandingCents > 0 &&
+    {!compact && account.outstandingCents > 0 &&
       <strong> · {zar(account.outstandingCents)} outstanding{account.overdue && <span className="overdue"> · Overdue</span>}</strong>}
   </span>
-}
-
-export default function FinancialStatus({booking, setBalances}) {
-  const source = booking.status === 'pending' ? 'bookingRequests' : 'bookings'
-  const sourceId = booking.id
-  const [view, setView] = useState(null)
-  const revision = booking.financeRevision
-  useEffect(() => {
-    let active = true
-    function update(data) {
-      if (!active) return
-      setView({data, revision})
-      setBalances?.(previous => ({...previous, [source + sourceId]: {
-        revision, due: !data || data.paymentStatus === 'unknown' ? null
-          : data.paymentStatus === 'unpaid' || data.outstandingCents > 0
-      }}))
-    }
-    finance({type: 'overview', source, sourceId})
-      .then(update).catch(() => update(null))
-    return () => { active = false }
-  }, [source, sourceId, revision, setBalances])
-  if (!view || view.revision !== revision) return <span>Checking payments…</span>
-  return view.data ? <Status account={view.data} archived={booking.status === 'cancelled'} />
-    : <span>Payments unavailable</span>
 }

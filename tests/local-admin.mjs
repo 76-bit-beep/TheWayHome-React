@@ -4,7 +4,7 @@ import {randomUUID} from 'node:crypto'
 import process from 'node:process'
 
 // Create a disposable login on loopback only. No production credentials are needed.
-process.env.FIREBASE_AUTH_EMULATOR_HOST = '127.0.0.1:9099'
+process.env.FIREBASE_AUTH_EMULATOR_HOST = process.argv.includes('--review') ? '127.0.0.1:19098' : '127.0.0.1:9099'
 const auth = getAuth(initializeApp({projectId: 'demo-thewayhome'}))
 const uid = 'qCMUIllRSgRmTucv7Tlqz5PJ3gl2'
 const email = 'admin@example.test'

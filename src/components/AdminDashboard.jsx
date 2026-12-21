@@ -1,3 +1,5 @@
+import Bill from './Bill.jsx'
+import {remainingDeposit} from '../../functions/deposit.js'
 import BusinessSettings from './BusinessSettings.jsx'
 import Invoices from './Invoices.jsx'
 import {zar} from '../utils/zar.js'
@@ -12,6 +14,10 @@ import {
 import {signOut} from 'firebase/auth'
 import {auth} from '../firebaseAuth.js'
 import {db, financeEnabled, ownerReview, productionFinance, requireLocalWrites} from '../firebase.js'
+import BusinessOverview from './BusinessOverview.jsx'
+import {isStayBlocked} from '../utils/bookingAvailability.js'
+import {accountKey, accountFor, awaitingPayment} from '../utils/businessOverview.js'
+import {finance} from '../utils/adminFinance.js'
 import FinancialStatus from './FinancialStatus.jsx'
 import PaymentPanel from './PaymentPanel.jsx'
 import ManualReservation from './ManualReservation.jsx'
@@ -19,27 +25,12 @@ import PricingManagement from './PricingManagement.jsx'
 import {quotation} from '../utils/pricing.js'
 
 const styles = {
-  page: {
-    maxWidth: '1100px',
-    margin: '35px auto',
-    padding: '20px',
-    fontFamily: 'Arial, sans-serif',
-    color: '#082f6d'
-  },
-  header: {
-    display: 'flex',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    gap: '20px',
-    flexWrap: 'wrap',
-    marginBottom: '25px'
-  },
   card: {
     background: '#fff',
     border: '1px solid #b7ddf6',
     borderRadius: '14px',
-    padding: '20px',
-    marginBottom: '22px',
+    padding: 'var(--card-padding)',
+    marginBottom: '16px',
     boxShadow: '0 3px 10px #00589b12'
   },
   button: {
@@ -119,9 +110,41 @@ const overlapsDate = (booking, date) => {
   return booking.checkIn <= date && date < booking.checkOut
 }
 
-function BookingRow({booking, setBalances, expanded, onToggle, children}) {
+function AgreedPriceDetails({account, archived}) {
+  if (account?.agreedTotalCents == null) return null
+  return <Bill snapshot={account.agreement} account={account} archived={archived}
+    depositMet={remainingDeposit(account) === 0}/>
+}
+
+function BookingRow({booking, mirror, balances, setBalances, expanded, onToggle, notify, priceVerified, conflict, unavailable, children}) {
+  const [attempt, retry] = useState(0)
+  const key = accountKey(booking)
+  const source = ['pending','declined'].includes(booking.status) ? 'bookingRequests' : 'bookings'
+  const sourceId = booking.id
+  const revision = booking.financeRevision
+  const account = accountFor(booking, balances)
+
+  // Share one authorised view per revision between the row, details and overview.
+  // Linked accounts need signed, dated entries for the monthly figures.
+  const inspect = Boolean(booking.accountId || revision || (source === 'bookingRequests' && !booking.paymentTerms))
+  useEffect(() => {
+    if (!financeEnabled || (mirror && !attempt)) return
+    let active = true
+    function update(data) {
+      if (active) setBalances(previous => ({...previous, [key]: {revision, data}}))
+    }
+    queueMicrotask(() => {
+      if (active) finance({type: inspect ? 'inspect' : 'overview', source, sourceId})
+        .then(update).catch(() => update(null))
+    })
+    return () => {active = false}
+  }, [source, sourceId, revision, inspect, key, setBalances, attempt, mirror])
+
   const price = booking.agreedTotal ?? (booking.reconciledTotalCents != null ? booking.reconciledTotalCents / 100 : booking.quotedTotal)
   const status = booking.status
+  const confirmationBlock = conflict
+    ? 'These dates conflict with an existing confirmed reservation. Arrange alternative dates or decline this request.'
+    : unavailable ? 'Confirmation is disabled until availability can be verified.' : ''
 
   return (
     <article className="booking-item">
@@ -140,12 +163,12 @@ function BookingRow({booking, setBalances, expanded, onToggle, children}) {
         </span>
 
         <span>
-          {booking.guests ?? '-'} guests
+          {booking.guests ?? '-'} {booking.guests === 1 ? 'guest' : 'guests'}
         </span>
 
         <span className="booking-price">
           {Number.isFinite(price)
-            ? zar(price * 100)
+            ? zar(Math.round(price * 100))
             : 'No price'}
         </span>
 
@@ -153,18 +176,30 @@ function BookingRow({booking, setBalances, expanded, onToggle, children}) {
           {status.charAt(0).toUpperCase() + status.slice(1)}
         </span>
 
-        {financeEnabled && <FinancialStatus setBalances={setBalances} booking={booking} />}
+        {financeEnabled && <FinancialStatus account={account} conflict={conflict} archived={status === 'cancelled' || status === 'declined'} />}
         <span
           aria-hidden="true"
           className={`booking-chevron ${expanded ? 'expanded' : ''}`}
         >
           &#9662;
         </span>
+        {conflict && <span className="date-conflict">
+          <strong>Dates no longer available</strong>
+          {account?.totalReceivedCents > 0 && <span>Payment received — review before declining.</span>}
+        </span>}
       </button>
 
       {expanded && (
         <div className="booking-details">
+          {status === 'declined' && <p>Declined · Requested dates no longer available</p>}
+          {confirmationBlock && <p role="alert" className="date-conflict">{confirmationBlock}</p>}
           {children}
+          {financeEnabled && status==='cancelled' && account?.agreedTotalCents != null &&
+            <details className="price-review"><summary>Booking price details</summary>
+              <AgreedPriceDetails account={account} archived/>
+            </details>}
+          {financeEnabled && <PaymentPanel booking={booking} notify={notify}
+            conflict={conflict} confirmationBlock={confirmationBlock} priceVerified={priceVerified} account={account} refresh={() => retry(n => n+1)} />}
         </div>
       )}
     </article>
@@ -231,7 +266,7 @@ function AdminDashboard() {
   const [vatDirty, setVatDirty] = useState(false)
   const [notice, setNotice] = useState('')
   const [expandedBooking, setExpandedBooking] = useState(null)
-  const [bookingFilter, setBookingFilter] = useState('all')
+  const [showDue, setShowDue] = useState(false)
 
   const toggleBooking = (id) => {
     setExpandedBooking(current => current === id ? null : id)
@@ -278,6 +313,8 @@ function AdminDashboard() {
   const [pricingErrors, setPricingErrors] = useState({})
   const [agreedPrices, setAgreedPrices] = useState({})
   const [showManualReservation, setShowManualReservation] = useState(false)
+  const [confirmedOpen, setConfirmedOpen] = useState(null)
+  const [pendingOpen, setPendingOpen] = useState(null)
 
   useEffect(() => {
     const unsubscribe = onSnapshot(
@@ -362,6 +399,10 @@ function AdminDashboard() {
       })
   }, [bookingRequests])
 
+  const overviewBookings = useMemo(() => [...bookings, ...bookingRequests.filter(request =>
+    request.status === 'declined' && request.declinedForConflict)], [bookings, bookingRequests])
+  const archived = overviewBookings.filter(b => ['cancelled','declined'].includes(b.status))
+
   // Subscribe once to pricing, not once per booking.
   useEffect(() => {
     const setPricingError = (key, message) => {
@@ -416,6 +457,9 @@ function AdminDashboard() {
     }))
   }, [pendingBookings, currentSettings, currentSeasons])
 
+  const hasConflict = booking => isStayBlocked(activeBookings, booking.checkIn, booking.checkOut)
+  const availabilityUnknown = loading || !!error
+
   const getBookingsForDate = (date) => {
     return [...activeBookings, ...pendingBookings].filter((booking) => {
       return overlapsDate(booking, date)
@@ -453,6 +497,7 @@ const handleDeleteReservation = async (booking) => {
     if (processingRequestId || booking.status !== 'pending') return
 
     const isAccept = action === 'accept'
+    if (isAccept && (availabilityUnknown || hasConflict(booking))) return
 
     setProcessingRequestId(booking.id)
     setRequestActionError('')
@@ -561,344 +606,34 @@ const handleDeleteReservation = async (booking) => {
   function handlePaymentNotice(message, bookingId) {
     setNotice(message)
     if (bookingId) {
-      setBookingFilter('confirmed')
+      setConfirmedOpen(true)
       setExpandedBooking('confirmed-' + bookingId)
     }
   }
 
-  const outstanding = [...pendingBookings, ...activeBookings].map(booking => {
-    const source = booking.status === 'pending' ? 'bookingRequests' : 'bookings'
-    const balance = balances[source + booking.id]
-    return balance && balance.revision === booking.financeRevision ? balance.due : undefined
-  })
+  const orderedConfirmed = [...activeBookings].sort((a,b) => (a.checkIn || '').localeCompare(b.checkIn || ''))
+  const active = [...pendingBookings,...orderedConfirmed]
+  const outstanding = active.map(booking => awaitingPayment(booking, balances))
+  const due = active.filter((_,index) => outstanding[index] === true)
+  const checking = loading || requestsLoading || outstanding.includes(undefined)
+  const pendingCount = pendingBookings.length
+  const confirmedCount = activeBookings.length
+  const showConfirmed = confirmedOpen ?? false
+  const showPending = pendingOpen ?? false
 
-  return (
-    <main style={styles.page}>
-      <header style={styles.header}>
-        <div>
-          <h1 style={{marginBottom: '5px'}}>
-            The Way Home
-          </h1>
-
-          <h2 style={{marginTop: 0}}>
-            Booking Administration
-          </h2>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleSignOut}
-          style={styles.button}
-        >
-          Sign Out
-        </button>
-      </header>
-      {financeEnabled && <p role="status" className="admin-notice">
-        {productionFinance ? (notice || 'See Invoices for delivery status') : <>
-          {ownerReview ? 'Owner review · TEST bookings and invoices only · No emails sent' : 'Local payment sandbox'} · {notice || (ownerReview ? 'Use sample data' : 'Emulator data only')}
-        </>}
-      </p>}
-      <div className="booking-toolbar">
-        {[
-          ['all', 'All', pendingBookings.length + activeBookings.length],
-          ['pending', 'Pending', pendingBookings.length],
-          ['confirmed', 'Confirmed', activeBookings.length]
-        ].map(([value, label, count]) => (
-          <button
-            key={value}
-            type="button"
-            className={`booking-filter ${bookingFilter === value ? 'active' : ''}`}
-            aria-pressed={bookingFilter === value}
-            onClick={() => {
-              setBookingFilter(value)
-              setExpandedBooking(null)
-            }}
-          >
-            {label} ({count})
-          </button>
-        ))}
-        {financeEnabled && <strong className="due-count">
-          Awaiting payment ({outstanding.includes(undefined) ? '…' : outstanding.filter(Boolean).length})
-          {outstanding.includes(null) && ' · Some histories unknown'}
-        </strong>}
-      </div>
-      {financeEnabled && (pricingErrors.settings || pricingErrors.seasons) && <p role="alert">
-        {pricingErrors.settings || pricingErrors.seasons}
-      </p>}
-      {financeEnabled && !defaultBps && (businessError ? <p role="alert">
-        Unable to load deposit defaults. Check your connection or sign in again.{' '}
-        <button type="button" onClick={()=>{setBusinessError(false); retryBusiness(n=>n+1)}}>Retry business settings</button>
-      </p> : <p role="status">Loading booking preferences…</p>)}
-      {financeEnabled && vatDirty && <p role="alert">
-        Unsaved VAT changes. Save or discard them under Advanced Options → Price Management → VAT Settings before creating a manual request.
-      </p>}
-      <button
-        type="button"
-        disabled={(vatDirty || (financeEnabled && !defaultBps)) && !showManualReservation}
-        style={styles.button}
-        onClick={() => setShowManualReservation((current) => !current)}
-      >
-        {showManualReservation
-          ? 'Close Manual Reservation'
-          : '+ Add Manual Reservation'}
-      </button>
-
-
-      {showManualReservation && (
-    <div style={{marginTop: '20px'}}>
-      <ManualReservation defaultBps={defaultBps}
-        vatDirty={vatDirty} pricingVersion={currentSettings?.version}
-        bookings={bookings}
-        onSaved={() => {
-          setShowManualReservation(false)
-          if (financeEnabled) {
-            setBookingFilter('pending')
-            setNotice('Manual request saved. Open it under Pending to record payment and confirm.')
-          }
-        }}
-        onCancel={() => setShowManualReservation(false)}
-      />
-    </div>
-  )}
-
-      {error && (
-        <p role="alert" style={{color: '#b00020'}}>
-          {error}
-        </p>
-      )}
-
-      <section style={{...styles.card, marginTop: 16, padding: '0 16px'}}>
-        <button
-          type="button"
-          aria-expanded={showCalendar}
-          aria-controls="admin-availability-calendar"
-          onClick={() => setShowCalendar(current => !current)}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            width: '100%',
-            padding: '12px 4px',
-            border: 'none',
-            background: 'transparent',
-            color: '#082f6d',
-            fontSize: '18px',
-            fontWeight: 'bold',
-            cursor: 'pointer',
-            textAlign: 'left'
-          }}
-        >
-          <span>Availability Calendar</span>
-          <span aria-hidden="true">
-            {showCalendar ? '\u25B2' : '\u25BC'}
-          </span>
-        </button>
-
-        <div
-          id="admin-availability-calendar"
-          hidden={!showCalendar}
-          style={{paddingTop: '12px'}}
-        >
-        <p>Amber requests leave dates available. Red reservations block occupied nights.</p>
-        <div style={{
-          display: 'flex',
-          justifyContent: 'space-between',
-          alignItems: 'center',
-          gap: '10px'
-        }}>
-          <button
-            type="button"
-            aria-label="Previous month"
-            onClick={() => {
-              setMonthOffset((current) => current - 1)
-              setSelectedDate(null)
-            }}
-            style={styles.button}
-          >
-            &#8249;
-          </button>
-
-          <h3>{monthLabel}</h3>
-
-          <button
-            type="button"
-            aria-label="Next month"
-            onClick={() => {
-              setMonthOffset((current) => current + 1)
-              setSelectedDate(null)
-            }}
-            style={styles.button}
-          >
-            &#8250;
-          </button>
-        </div>
-
-        <div style={styles.calendar}>
-          {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) => (
-            <div
-              key={day}
-              style={{
-                textAlign: 'center',
-                padding: '12px 0',
-                fontWeight: 'bold'
-              }}
-            >
-              {day}
-            </div>
-          ))}
-
-          {Array.from({length: blankDays}, (_, index) => (
-            <div key={`blank-${index}`} />
-          ))}
-
-          {Array.from({length: daysInMonth}, (_, index) => {
-            const day = index + 1
-            const date = dateKey(year, month, day)
-            const reservations = getBookingsForDate(date)
-
-            const confirmed = reservations.some((booking) => {
-              return booking.status === 'confirmed'
-            })
-
-            const pending = reservations.some(booking => booking.status === 'pending')
-            const unknown = loading || requestsLoading || Boolean(error || requestsError)
-            const isPast = date < todayKey
-            const isToday = date === todayKey
-
-            const background = isPast
-              ? '#eeeeee'
-              : confirmed
-                ? '#fecaca'
-                : pending
-                  ? '#fde68a'
-                  : unknown
-                    ? '#e2e8f0'
-                    : '#dcfce7'
-            const dayStatus = confirmed && pending ? 'confirmed reservation and pending request' : confirmed ? 'confirmed reservation' : pending ? 'pending request' : unknown ? 'availability unknown' : 'no reservation'
-
-            return (
-              <button
-                key={date}
-                type="button"
-                onClick={() => setSelectedDate(date)}
-                aria-pressed={selectedDate === date}
-                aria-current={isToday ? 'date' : undefined}
-                aria-label={`${formatDate(date)}, ${
-                  dayStatus
-                }`}
-                style={{
-                  ...styles.day,
-                  background,
-                  color: isPast ? '#595959' : '#082f6d',
-                  border: selectedDate === date
-                    ? '2px solid #082f6d'
-                    : isToday
-                      ? '2px solid #2563eb'
-                      : styles.day.border,
-                  fontWeight: confirmed || pending
-                    ? 'bold'
-                    : 'normal'
-                }}
-              >
-                {day}
-                {confirmed && pending && <span style={{display:'block', fontSize:'11px'}}>+ Pending</span>}
-              </button>
-            )
-          })}
-        </div>
-
-        <div aria-label="Calendar legend" role="group" style={{
-          display: 'flex',
-          gap: '20px',
-          flexWrap: 'wrap',
-          marginTop: '20px',
-          fontSize: '14px'
-        }}>
-          {[
-            ['#dcfce7', 'Available'],
-            ['#fecaca', 'Confirmed'],
-            ['#fde68a', 'Pending']
-          ].map(([color, label]) => (
-            <span key={label} style={{display:'inline-flex', alignItems:'center', gap:'6px'}}>
-              <span aria-hidden="true" style={{width:'14px', height:'14px', background:color, border:'1px solid #b7c8d5', borderRadius:'3px'}} />
-              {label}
-            </span>
-          ))}
-        </div>
-
-        {selectedDate && (
-          <div style={{
-            marginTop: '20px',
-            padding: '15px',
-            background: '#eef7fd',
-            borderRadius: '8px'
-          }}>
-            <h3>{formatDate(selectedDate)}</h3>
-
-            {selectedBookings.length === 0 ? (
-              <p>{loading || requestsLoading || error || requestsError ? 'Calendar data is not fully available.' : 'No reservations or pending requests for this date.'}</p>
-            ) : (
-              selectedBookings.map((booking) => (
-                <div key={`${booking.status}-${booking.id}`}>
-                  <strong>
-                    {booking.guestName || 'Guest'}
-                  </strong>
-
-                  <p>
-                    {formatDate(booking.checkIn)}
-                    {' – '}
-                    {formatDate(booking.checkOut)}
-                  </p>
-
-                  <p>
-                    Status: {booking.status === 'confirmed' ? 'Confirmed' : 'Pending approval'}
-                  </p>
-                </div>
-              ))
-            )}
-          </div>
-        )}
-      </div>
-      </section>
-
-
-
-<section style={{
-  ...styles.card,
-  display: bookingFilter === 'confirmed' ? 'none' : undefined
-}}>
-  <h2>New Booking Requests
-          {' '}
-          ({pendingBookings.length})
-        </h2>
-
-        {requestActionError && (
-          <p role="alert" style={{color:'#b00020'}}>
-            {requestActionError}
-          </p>
-        )}
-
-        {requestsLoading && <p>Loading booking requests...</p>}
-
-        {requestsError && (
-          <p role="alert" style={{color:'#b00020'}}>{requestsError}</p>
-        )}
-
-        {!requestsLoading && !requestsError && pendingBookings.length === 0 && (
-          <p>No new booking requests at the moment.</p>
-        )}
-
-        {pendingBookings.map((booking) => {
+  function pendingRow(booking, mirror=false) {
+          const conflict = hasConflict(booking)
+          const cannotAccept = conflict || availabilityUnknown || processingRequestId !== null
           return (
-            <BookingRow setBalances={setBalances}
-  key={`pending-${booking.id}`}
+            <BookingRow mirror={mirror} balances={balances} setBalances={setBalances} notify={handlePaymentNotice}
+  conflict={conflict} unavailable={availabilityUnknown}
+  priceVerified={Number.isFinite(verifiedPrices[booking.id]?.currentTotal)}
+  key={`${mirror ? "due-" : ""}pending-${booking.id}`}
   booking={booking}
-  expanded={expandedBooking === `pending-${booking.id}`}
-  onToggle={() => toggleBooking(`pending-${booking.id}`)}
+  expanded={expandedBooking === `${mirror ? "due-" : ""}pending-${booking.id}`}
+  onToggle={() => toggleBooking(`${mirror ? "due-" : ""}pending-${booking.id}`)}
 >
-              <h3 style={{marginTop: 0}}>
-                {booking.guestName || 'Guest'}
-              </h3>
+              <div className="booking-details-grid">
 
               <p>
                 <strong>Arrival:</strong>{' '}
@@ -929,6 +664,7 @@ const handleDeleteReservation = async (booking) => {
                 <strong>Status:</strong> Pending approval
               </p>
 
+              </div>
               {booking.notes && (
                 <p>
                   <strong>Special requests:</strong>{' '}
@@ -939,6 +675,7 @@ const handleDeleteReservation = async (booking) => {
 <details className="price-review" open={!financeEnabled || !verifiedPrices[booking.id] ||
     !!verifiedPrices[booking.id].error || verifiedPrices[booking.id].priceChanged || undefined}>
   <summary>Booking price details</summary>
+  <AgreedPriceDetails account={accountFor(booking, balances)} archived={booking.status === 'cancelled'}/>
 
 <div style={{
   background: '#eef7fd',
@@ -956,8 +693,6 @@ const handleDeleteReservation = async (booking) => {
         <strong>Number of nights:</strong>{' '}
         {booking.nights}
       </p>
-
-      
 
       {Array.isArray(booking.priceBreakdown) && (
         <div>
@@ -1061,10 +796,7 @@ const handleDeleteReservation = async (booking) => {
   </p>
 )}
 </details>
-{financeEnabled ? (
-  <PaymentPanel booking={booking} notify={handlePaymentNotice}
-    priceVerified={Number.isFinite(verifiedPrices[booking.id]?.currentTotal)} />
-) : <>
+{!financeEnabled && <>
 
 <div style={{
   background: '#ffffff',
@@ -1154,12 +886,12 @@ const handleDeleteReservation = async (booking) => {
                 <button
                   type="button"
                   onClick={() => handleRequestAction(booking, 'accept')}
-                  disabled={processingRequestId !== null}
+                  disabled={cannotAccept}
                   style={{
                     ...styles.button,
                     background:'#176534',
-                    opacity:processingRequestId !== null ? 0.6 : 1,
-                    cursor:processingRequestId !== null ? 'wait' : 'pointer'
+                    opacity:cannotAccept ? 0.6 : 1,
+                    cursor:cannotAccept ? 'not-allowed' : 'pointer'
                   }}
                 >
                   {processingRequestId === booking.id ? 'Processing...' : 'Accept'}
@@ -1181,48 +913,16 @@ const handleDeleteReservation = async (booking) => {
               </>}
             </BookingRow>
           )
-        })}
-      </section>
+  }
 
-      <section style={{
-  ...styles.card,
-  display: bookingFilter === 'pending' ? 'none' : undefined
-}}>
-  <h2>Confirmed Reservations ({activeBookings.length})</h2>
-
-        {loading && <p>Loading reservations...</p>}
-
-        {!loading && !error && !activeBookings.some(
-          (booking) => booking.status === 'confirmed'
-        ) && (
-          <p>No confirmed reservations yet.</p>
-        )}
-
-        {activeBookings
-          .filter((booking) => booking.status === 'confirmed')
-          .sort((a, b) => (
-            (a.checkIn || '').localeCompare(b.checkIn || '')
-          ))
-          .map((booking) => (
-            <BookingRow setBalances={setBalances}
-  key={`confirmed-${booking.id}`}
+  function confirmedRow(booking, mirror=false) {
+    return (
+            <BookingRow mirror={mirror} balances={balances} setBalances={setBalances} notify={handlePaymentNotice}
+  key={`${mirror ? "due-" : ""}confirmed-${booking.id}`}
   booking={booking}
-  expanded={expandedBooking === `confirmed-${booking.id}`}
-  onToggle={() => toggleBooking(`confirmed-${booking.id}`)}
+  expanded={expandedBooking === `${mirror ? "due-" : ""}confirmed-${booking.id}`}
+  onToggle={() => toggleBooking(`${mirror ? "due-" : ""}confirmed-${booking.id}`)}
 >
-              <strong>
-                {booking.guestName || 'Guest'}
-              </strong>
-
-              <p>
-                {formatDate(booking.checkIn)}
-                {' – '}
-                {formatDate(booking.checkOut)}
-              </p>
-
-              <p>
-                Guests: {booking.guests ?? 'Not specified'}
-              </p>
 <div className="booking-details-grid">
   <p>
     <strong>Email:</strong>{' '}
@@ -1251,6 +951,7 @@ const handleDeleteReservation = async (booking) => {
 
 <details className="price-review" open={!financeEnabled || undefined}>
   <summary>Booking price details</summary>
+  <AgreedPriceDetails account={accountFor(booking, balances)} archived={booking.status === 'cancelled'}/>
 
 <div style={{
   background: '#eef7fd',
@@ -1285,7 +986,7 @@ const handleDeleteReservation = async (booking) => {
   )}
 </div>
 </details>
-                {financeEnabled ? <PaymentPanel booking={booking} notify={handlePaymentNotice} /> :
+                {!financeEnabled &&
                 <button
                 type="button"
                 onClick={() => handleDeleteReservation(booking)}
@@ -1306,18 +1007,329 @@ const handleDeleteReservation = async (booking) => {
                 </button>}
 
             </BookingRow>
+    )
+  }
+
+  function closeManual() {
+    setShowManualReservation(false)
+    requestAnimationFrame(() => document.getElementById('add-manual')?.focus({preventScroll:true}))
+    window.scrollTo({top:0, behavior:'instant'})
+  }
+
+  return (
+    <main className="admin-page">
+      {showManualReservation && <ManualReservation defaultBps={defaultBps}
+        vatDirty={vatDirty} pricingVersion={currentSettings?.version}
+        bookings={activeBookings} pending={pendingBookings} today={todayKey}
+        availabilityError={loading || error}
+        onSaved={({bookingId, message}) => {
+          closeManual()
+          setExpandedBooking(bookingId ? 'confirmed-' + bookingId : null)
+          if (!bookingId && financeEnabled) setPendingOpen(true)
+          else setConfirmedOpen(true)
+          setNotice(message)
+        }}
+        onCancel={closeManual}
+      />}
+      <div hidden={showManualReservation}>
+      <header className="admin-header">
+        <div>
+          <h1>The Way Home</h1>
+          <p>Booking Administration</p>
+        </div>
+        <div className="admin-links">
+          <a href={import.meta.env.BASE_URL} target="_blank" rel="noopener noreferrer">
+            View Website <span aria-hidden="true">↗</span>
+          </a>
+          <button type="button" onClick={handleSignOut} style={styles.button}>Sign Out</button>
+        </div>
+      </header>
+      <BusinessOverview bookings={overviewBookings} pending={pendingBookings} balances={balances}
+        today={todayKey} formatDate={formatDate} loading={loading || requestsLoading} error={error || requestsError}/>
+      {financeEnabled && <p role="status" className="admin-notice">
+        {productionFinance ? (notice || 'See Invoices for delivery status') : <>
+          {ownerReview ? 'Owner review · TEST bookings and invoices only · No emails sent' : 'Local payment sandbox'} · {notice || (ownerReview ? 'Use sample data' : 'Emulator data only')}
+        </>}
+      </p>}
+      <div className="booking-toolbar">
+        <button id="add-manual" type="button" style={styles.button}
+          disabled={vatDirty || (financeEnabled && !defaultBps)}
+          onClick={() => {
+            setShowManualReservation(true)
+            window.scrollTo({top:0, behavior:'instant'})
+          }}>+ Add Manual Reservation</button>
+      </div>
+
+      {financeEnabled && (pricingErrors.settings || pricingErrors.seasons) && <p role="alert">
+        {pricingErrors.settings || pricingErrors.seasons}
+      </p>}
+      {financeEnabled && !defaultBps && (businessError ? <p role="alert">
+        Unable to load deposit defaults. Check your connection or sign in again.{' '}
+        <button type="button" onClick={()=>{setBusinessError(false); retryBusiness(n=>n+1)}}>Retry business settings</button>
+      </p> : <p role="status">Loading booking preferences…</p>)}
+      {financeEnabled && vatDirty && <p role="alert">
+        Unsaved VAT changes. Save or discard them under Advanced Options → Price Management → VAT Settings before creating a manual request.
+      </p>}
+      {error && (
+        <p role="alert" style={{color: '#b00020'}}>
+          {error}
+        </p>
+      )}
+
+      <section style={{...styles.card, marginTop: 16, padding: '0 16px'}}>
+        <button
+          type="button"
+          aria-expanded={showCalendar}
+          aria-controls="admin-availability-calendar"
+          onClick={() => setShowCalendar(current => !current)}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+            padding: '12px 4px',
+            border: 'none',
+            background: 'transparent',
+            color: '#082f6d',
+            fontSize: '18px',
+            fontWeight: 'bold',
+            cursor: 'pointer',
+            textAlign: 'left'
+          }}
+        >
+          <span>Availability Calendar</span>
+          <span aria-hidden="true">
+            {showCalendar ? '\u25B2' : '\u25BC'}
+          </span>
+        </button>
+
+        <div
+          id="admin-availability-calendar"
+          hidden={!showCalendar}
+        >
+        <div style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: '10px'
+        }}>
+          <button
+            type="button"
+            aria-label="Previous month"
+            onClick={() => {
+              setMonthOffset((current) => current - 1)
+              setSelectedDate(null)
+            }}
+            style={styles.button}
+          >
+            &#8249;
+          </button>
+
+          <h3>{monthLabel}</h3>
+
+          <button
+            type="button"
+            aria-label="Next month"
+            onClick={() => {
+              setMonthOffset((current) => current + 1)
+              setSelectedDate(null)
+            }}
+            style={styles.button}
+          >
+            &#8250;
+          </button>
+        </div>
+
+        <div className="admin-days" style={styles.calendar}>
+          {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day) => (
+            <div
+              key={day}
+              style={{
+                textAlign: 'center',
+                padding: '12px 0',
+                fontWeight: 'bold'
+              }}
+            >
+              {day}
+            </div>
           ))}
+
+          {Array.from({length: blankDays}, (_, index) => (
+            <div key={`blank-${index}`} />
+          ))}
+
+          {Array.from({length: daysInMonth}, (_, index) => {
+            const day = index + 1
+            const date = dateKey(year, month, day)
+            const reservations = getBookingsForDate(date)
+
+            const confirmed = reservations.some((booking) => {
+              return booking.status === 'confirmed'
+            })
+
+            const pending = reservations.some(booking => booking.status === 'pending')
+            const unknown = loading || requestsLoading || Boolean(error || requestsError)
+            const isPast = date < todayKey
+            const isToday = date === todayKey
+
+            const background = isPast
+              ? '#eeeeee'
+              : confirmed
+                ? '#fecaca'
+                : pending
+                  ? '#fde68a'
+                  : unknown
+                    ? '#e2e8f0'
+                    : '#dcfce7'
+            const dayStatus = confirmed && pending ? 'confirmed reservation and pending request' : confirmed ? 'confirmed reservation' : pending ? 'pending request' : unknown ? 'availability unknown' : 'no reservation'
+
+            return (
+              <button
+                key={date}
+                type="button"
+                onClick={() => setSelectedDate(date)}
+                aria-pressed={selectedDate === date}
+                aria-current={isToday ? 'date' : undefined}
+                aria-label={`${formatDate(date)}, ${
+                  dayStatus
+                }`}
+                style={{
+                  ...styles.day,
+                  background,
+                  color: isPast ? '#595959' : '#082f6d',
+                  border: selectedDate === date
+                    ? '2px solid #082f6d'
+                    : isToday
+                      ? '2px solid #2563eb'
+                      : styles.day.border,
+                  fontWeight: confirmed || pending
+                    ? 'bold'
+                    : 'normal'
+                }}
+              >
+                {day}
+                {confirmed && pending && <span className="also-pending">+ Pending</span>}
+              </button>
+            )
+          })}
+        </div>
+
+        <div aria-label="Calendar legend" role="group" style={{
+          display: 'flex',
+          gap: '20px',
+          flexWrap: 'wrap',
+          marginTop: '20px',
+          fontSize: '14px'
+        }}>
+          {[
+            ['#dcfce7', 'Available'],
+            ['#fecaca', 'Confirmed'],
+            ['#fde68a', 'Pending']
+          ].map(([color, label]) => (
+            <span key={label} style={{display:'inline-flex', alignItems:'center', gap:'6px'}}>
+              <span aria-hidden="true" style={{width:'14px', height:'14px', background:color, border:'1px solid #b7c8d5', borderRadius:'3px'}} />
+              {label}
+            </span>
+          ))}
+        </div>
+
+        {selectedDate && (
+          <div style={{
+            marginTop: '20px',
+            padding: '15px',
+            background: '#eef7fd',
+            borderRadius: '8px'
+          }}>
+            <h3>{formatDate(selectedDate)}</h3>
+
+            {selectedBookings.length === 0 ? (
+              <p>{loading || requestsLoading || error || requestsError ? 'Calendar data is not fully available.' : 'No reservations or pending requests for this date.'}</p>
+            ) : (
+              selectedBookings.map((booking) => (
+                <div key={`${booking.status}-${booking.id}`}>
+                  <strong>
+                    {booking.guestName || 'Guest'}
+                  </strong>
+
+                  <p>
+                    {formatDate(booking.checkIn)}
+                    {' – '}
+                    {formatDate(booking.checkOut)}
+                  </p>
+
+                  <p>
+                    Status: {booking.status === 'confirmed' ? 'Confirmed' : 'Pending approval'}
+                  </p>
+                </div>
+              ))
+            )}
+          </div>
+        )}
+      </div>
       </section>
+
+
+
+      <section className="pending-section" style={styles.card}>
+        <h2><button type="button" aria-expanded={showPending} aria-controls="pending-list"
+          onClick={() => setPendingOpen(!showPending)}>
+          Pending Bookings ({pendingCount}) <span aria-hidden="true">{showPending ? '▲' : '▼'}</span>
+        </button></h2>
+        <div id="pending-list" hidden={!showPending}>
+
+        {requestActionError && (
+          <p role="alert" style={{color:'#b00020'}}>
+            {requestActionError}
+          </p>
+        )}
+
+        {requestsLoading && <p>Loading booking requests...</p>}
+
+        {requestsError && (
+          <p role="alert" style={{color:'#b00020'}}>{requestsError}</p>
+        )}
+
+        {!requestsLoading && !requestsError && pendingCount === 0 && (
+          <p>No new booking requests at the moment.</p>
+        )}
+
+        {pendingBookings.map(booking => pendingRow(booking))}
+        </div>
+      </section>
+
+      <section className="confirmed-section" style={styles.card}>
+        <h2><button type="button" aria-expanded={showConfirmed} aria-controls="confirmed-list"
+          onClick={() => setConfirmedOpen(!showConfirmed)}>
+          Confirmed Reservations ({confirmedCount}) <span aria-hidden="true">{showConfirmed ? '▲' : '▼'}</span>
+        </button></h2>
+        <div id="confirmed-list" hidden={!showConfirmed}>
+        {loading && <p>Loading reservations...</p>}
+        {!loading && !error && !confirmedCount && (
+          <p>No confirmed reservations yet.</p>
+        )}
+
+        {orderedConfirmed.map(booking => confirmedRow(booking))}
+        </div>
+      </section>
+      {financeEnabled && <section className="due-section" style={styles.card}>
+        <h2><button type="button" aria-expanded={showDue} aria-controls="due-list"
+          onClick={()=>setShowDue(!showDue)}>
+          Awaiting Payment ({checking ? '…' : due.length}) <span aria-hidden="true">{showDue ? '▲' : '▼'}</span>
+        </button></h2>
+        <div id="due-list" hidden={!showDue}>
+          {outstanding.includes(null) && <small>Some payment histories are unknown.</small>}
+          {!checking && !due.length && <p>No bookings awaiting payment.</p>}
+          {showDue && due.map(booking => booking.status==='pending' ? pendingRow(booking,true) : confirmedRow(booking,true))}
+        </div>
+      </section>}
       {financeEnabled && (
         <details className="admin-archive" style={styles.card}>
           <summary>Cancelled Reservations</summary>
-          {!loading && !error && !bookings.some(b => b.status === 'cancelled') && <p>No cancelled reservations.</p>}
-          {bookings.filter(b => b.status === 'cancelled').map(booking =>
-            <BookingRow key={booking.id} booking={booking}
-              expanded={expandedBooking === 'cancelled-' + booking.id}
-              onToggle={() => toggleBooking('cancelled-' + booking.id)}>
-              <PaymentPanel booking={booking} notify={handlePaymentNotice} />
-            </BookingRow>
+          {!loading && !error && !archived.length && <p>No cancelled reservations.</p>}
+          {archived.map(booking =>
+            <BookingRow key={accountKey(booking)} booking={booking} balances={balances} setBalances={setBalances} notify={handlePaymentNotice}
+              expanded={expandedBooking === 'cancelled-' + accountKey(booking)}
+              onToggle={() => toggleBooking('cancelled-' + accountKey(booking))} />
           )}
         </details>
       )}
@@ -1347,6 +1359,7 @@ const handleDeleteReservation = async (booking) => {
         <a href="https://figtree-88f0e.web.app/" target="_blank" rel="noopener noreferrer">View Website</a>
         <a href="https://figtree-88f0e.web.app/admin" target="_blank" rel="noopener noreferrer">Admin Login</a>
       </footer>
+      </div>
     </main>
   )
 }

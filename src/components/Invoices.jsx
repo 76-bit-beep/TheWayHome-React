@@ -8,12 +8,12 @@ import {AdminAccordion,Option} from './AdminAccordion.jsx'
 const titles = {deposit:'Deposit confirmation',paid:'Final paid invoice',statement:'Updated payment statement',
   correction:'Payment correction statement',adjustment:'Booking adjustment statement'}
 
-function PdfActions({document:doc,reference,refresh,latest}) {
+function usePdf() {
   const [url,setUrl]=useState('')
   const [error,setError]=useState('')
   const [busy,setBusy]=useState(false)
   useEffect(()=>()=>{if(url)URL.revokeObjectURL(url)},[url])
-  async function run(action) {
+  async function run(action,doc,reference,refresh) {
     setBusy(true)
     setError('')
     try {
@@ -36,18 +36,109 @@ function PdfActions({document:doc,reference,refresh,latest}) {
     } catch(e) {setError(e.message)}
     finally {setBusy(false)}
   }
+  return {url,busy,error,run,close:()=>setUrl('')}
+}
+
+function PdfPreview({url,title}) {
+  return <><a href={url} target="_blank" rel="noopener noreferrer">Open in new tab</a>
+    <iframe title={title} src={url}/></>
+}
+
+function PdfActions({document:doc,reference,refresh,latest}) {
+  const {url,busy,error,run,close}=usePdf()
   return <section className="invoice-version">
     <strong>{latest?'Latest document':'Previous document'} &middot; {titles[doc.stage]} &middot; v{doc.version}</strong>
     <p>{doc.date} · {doc.status}</p>
     {doc.status==='Ready'?<>
-      <button disabled={busy} onClick={()=>url?setUrl(''):run('view')}>{url?'Close PDF':'View PDF'}</button>
-      <button disabled={busy} onClick={()=>run('download')}>Download PDF</button>
-      {url && <><a href={url} target="_blank" rel="noopener noreferrer">Open in new tab</a>
-        <iframe title={reference+' version '+doc.version} src={url}/></>}
-    </>:<button disabled={busy} onClick={()=>run('retry')}>Retry generation</button>}
+      <button disabled={busy} onClick={()=>url?close():run('view',doc,reference)}>{url?'Close PDF':'View PDF'}</button>
+      <button disabled={busy} onClick={()=>run('download',doc,reference)}>Download PDF</button>
+      {url && <PdfPreview title={reference+' version '+doc.version} url={url}/>}
+    </>:<button disabled={busy} onClick={()=>run('retry',doc,reference,refresh)}>Retry generation</button>}
     <EmailControls key={doc.email?.revision} doc={doc} refresh={refresh}/>
     {error && <p role="alert">{error}</p>}
   </section>
+}
+
+function Versions({row,refresh}) {
+  return [...row.documents].reverse().map(doc=><PdfActions key={doc.id+'-'+row.latestId}
+    latest={doc.id===row.latestId} document={doc} reference={row.reference} refresh={refresh}/>)
+}
+
+// The catalogue is only read on request. Rendering never issues a document or sends mail.
+export function BookingInvoice({booking,account}) {
+  const [row,setRow]=useState()
+  const [panel,setPanel]=useState('')
+  const [loading,setLoading]=useState(false)
+  const [message,setMessage]=useState('')
+  const pdf=usePdf()
+  const pending=['pending','declined'].includes(booking.status)
+  const latest=row?.documents.find(doc=>doc.id===row.latestId)
+  const ready=latest?.status==='Ready'
+  const busy=loading || pdf.busy
+  const unavailable=pending || busy || (row!==undefined && !ready)
+  const emailUnavailable=productionFinance || (row!==undefined && !latest?.email)
+  const refresh=()=>open('history',true)
+
+  async function open(action,force=false) {
+    if(busy)return
+    if(!force && panel===action && action!=='download') {
+      setPanel('')
+      pdf.close()
+      return
+    }
+    setMessage('')
+    setLoading(true)
+    pdf.close()
+    setPanel('')
+    try {
+      const current=row!==undefined && !force ? row :
+        (await finance({type:'invoices'})).find(entry=>entry.bookingId===booking.id) ?? null
+      if(current && (current.total!==account.agreedTotalCents || current.received!==account.totalPaidCents)) {
+        setMessage('The balance has changed. Reopen this booking to check the latest totals.')
+        return
+      }
+      setRow(current)
+      const doc=current?.documents.find(item=>item.id===current.latestId)
+      if(action==='history') setPanel('history')
+      else if(doc?.status==='Ready') {
+        if(action==='email') setPanel('email')
+        else {
+          await pdf.run(action,doc,current.reference)
+          if(action==='view')setPanel('view')
+        }
+      }
+    } catch(error) {setMessage(error.message)}
+    finally {setLoading(false)}
+  }
+
+  return <details className="booking-invoice">
+    <summary>Invoices</summary>
+    {row && <small>{row.reference}</small>}
+    <div className="invoice-actions">
+      <button type="button" disabled={unavailable} onClick={()=>open('view')}>
+        {pdf.url?'Close PDF':'View Invoice'}</button>
+      <button type="button" disabled={unavailable} onClick={()=>open('download')}>Download PDF</button>
+      <button type="button" disabled={unavailable || emailUnavailable} aria-expanded={panel==='email'}
+        onClick={()=>open('email')}>Email Invoice</button>
+      <button type="button" disabled={pending || busy} aria-expanded={panel==='history'}
+        onClick={()=>open('history')}>Invoice History</button>
+    </div>
+    {pending ? <small>{booking.status==='declined' ? 'No invoice was issued for this declined request.' : 'Invoices are available after confirmation.'}</small> : <>
+      {busy && <small role="status">Loading invoice…</small>}
+      {row!==undefined && !ready && <small role="status">
+        {!row?.documents.length?'No invoice issued for this stay.' : latest ?
+          'Latest PDF is '+latest.status.toLowerCase()+'. Check Invoice History.' :
+          'No current invoice. Previous versions are in Invoice History.'}
+        <button type="button" className="secondary" disabled={busy} onClick={refresh}>Refresh</button>
+      </small>}
+      <small>{productionFinance ? 'Manual email delivery is unavailable. Check delivery in Invoice History.'
+        : ready && !latest.email ? 'Email is unavailable for this document.' : 'Test capture only. No emails sent.'}</small>
+    </>}
+    {(message || pdf.error) && <p role="alert">{message || pdf.error}</p>}
+    {pdf.url && <PdfPreview url={pdf.url} title={row.reference+' version '+latest.version}/>}
+    {panel==='email' && latest?.email && <EmailControls doc={latest} refresh={refresh}/>}
+    {panel==='history' && row && <Versions row={row} refresh={refresh}/>}
+  </details>
 }
 
 export default function Invoices({style,bookings}) {
@@ -90,7 +181,7 @@ export default function Invoices({style,bookings}) {
       {row.refunded>0 && <p>Refunded {zar(row.refunded)} · Review any credit adjustment separately.</p>}
       {!row.documents.length && <p>No payment document prepared.</p>}
       {!!row.documents.length && !row.latestId && <p>Earlier documents do not reflect the current balance. Use the summary above.</p>}
-      {[...row.documents].reverse().map(doc=><PdfActions key={doc.id+'-'+row.latestId} latest={doc.id===row.latestId} document={doc} reference={row.reference} refresh={refresh}/>)}
+      <Versions row={row} refresh={refresh}/>
     </Option>)}</AdminAccordion>
   </details>
 }

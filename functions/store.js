@@ -4,7 +4,7 @@ import {terms} from './pricing.js'
 import {authoritativeQuote} from './pricingStore.js'
 import {requirement, remainingDeposit} from './deposit.js'
 import {createHash, randomUUID} from 'node:crypto'
-import {confirm, cancel, manualRequest, editBooking} from './reservations.js'
+import {checkRequestConflict, confirm, cancel, manualRequest, editBooking} from './reservations.js'
 import {FieldValue} from 'firebase-admin/firestore'
 import {isDeepStrictEqual} from 'node:util'
 import {cents, historicalAmount, agreedCents, post, requireValid, summarize} from './ledger.js'
@@ -84,17 +84,45 @@ export function execute(db, command, actorUid) {
       const agreement = terms(command.agreedTotal, original, original.version, command.method)
       check(agreement, 'Invalid VAT method or total')
       const total = agreement.grossCents
-      const {deadline,registration} = await preferences(tx,db,command.checkIn)
+      const {deadline,registration,depositBps} = await preferences(tx,db,command.checkIn)
       const deposit = validatedDeposit(total, command)
-      tx.create(sourceRef, {...manualRequest(command, audit.recordedAt),
+      const confirming = command.manualStatus === 'confirmed'
+      if (command.manualStatus) {
+        check(command.unit === 'percentage' && command.value === (total ? depositBps : 0) &&
+          !command.zeroApproved, 'Deposit settings changed. Refresh and review the booking.')
+      }
+      const account = db.collection('bookingAccounts').doc(accountId)
+      const request = {...manualRequest(command, audit.recordedAt),
         ...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}),
-        quotation:original, quotedTotal:original.grossCents / 100, agreedTotal:total / 100, accountId, financeRevision: operationId})
-      tx.create(db.collection('bookingAccounts').doc(accountId), {
+        quotation:original, quotedTotal:original.grossCents / 100, agreedTotal:total / 100, accountId, financeRevision: operationId}
+      const initial = {
         requestId: sourceId, bookingId: null, manualCreation: true, deadline, registration, sourceCreatedAt: audit.recordedAt, currency: 'ZAR',
         ...summarize(total, 0, 0), ...deposit, agreement:{...agreement,...deposit}, depositUnit:command.unit, revision: operationId,
         createdBy: actorUid, createdAt: audit.recordedAt
-      })
-      return finish({requestId: sourceId})
+      }
+      const payment = command.receipt && {...command.receipt, type:'payment', source, sourceId, operationId}
+      if (payment && !confirming) await checkRequestConflict(tx, db, request, false)
+      const entry = payment && post(initial, payment)
+      if (entry) Object.assign(initial, entry.summary)
+      const below = confirming && initial.totalPaidCents < deposit.requiredDepositCents
+      if (command.manualStatus) {
+        check(command.belowApproved === below, 'Authorise confirmation below the required deposit.')
+        if (below) initial.depositAuthorisation = {...audit, operationId,
+          requiredDepositCents:deposit.requiredDepositCents, receivedCents:initial.totalPaidCents}
+      }
+      let result = {requestId:sourceId}
+      if (confirming) {
+        result = {...result, ...await confirm(tx,db,snapshot,account,initial,command,audit,request)}
+      } else {
+        tx.create(sourceRef,request)
+        tx.create(account,initial)
+      }
+      if (entry) {
+        tx.create(referenceDoc(account,payment.reference), {operationId,...audit})
+        tx.create(account.collection('payments').doc(operationId), {...payment,...audit,...entry})
+        result.paymentId = operationId
+      }
+      return finish(result)
     }
     check(record, 'Reservation not found')
     const request = source === 'bookingRequests'
@@ -139,6 +167,7 @@ export function execute(db, command, actorUid) {
         requiredDepositCents: current.requiredDepositCents ?? null,
         depositUnit: current.depositUnit ?? (current.requiredDepositCents == null ? null : 'amount'),
         depositBps: current.depositBps ?? null, zeroApproved: current.zeroApproved === true,
+        ...(current.depositAuthorisation ? {belowDepositAuthorised:true} : {}),
         agreement: current.agreement ?? null,
         revision: current.revision ?? null
       }
@@ -165,6 +194,17 @@ export function execute(db, command, actorUid) {
       : (record.status === 'confirmed' || (type === 'refund' && record.status === 'cancelled'))
         && (record.currency === 'ZAR' || (record.currency == null && current?.reconciliation)),
     'Reservation no longer active')
+    const refundDecline = request && type === 'refund'
+    const conflictDecline = refundDecline || (type === 'decline' && command.conflict)
+    const declined = {status:'declined', declinedAt:audit.recordedAt, declinedBy:actorUid,
+      ...(conflictDecline ? {declinedForConflict:true} : {})}
+    if (conflictDecline) {
+      check(!current?.bookingId, 'Request already confirmed')
+      await checkRequestConflict(tx, db, record, true)
+    }
+    if (request && type === 'payment' && !command.confirmBooking) {
+      await checkRequestConflict(tx, db, record, false)
+    }
     if (type === 'billing') {
       check(current?.deadline && current.revision === command.revision,'Account changed. Refresh first.')
       validateBilling(command.customer)
@@ -176,7 +216,7 @@ export function execute(db, command, actorUid) {
     }
     if (type === 'decline') {
       check(request && !current?.totalPaidCents, 'Resolve recorded payments before declining')
-      tx.update(sourceRef, {status: 'declined', declinedAt: audit.recordedAt, declinedBy: actorUid})
+      tx.update(sourceRef, declined)
       return finish({declined: true})
     }
     if (type === 'confirm') {
@@ -248,7 +288,11 @@ export function execute(db, command, actorUid) {
       let original, referenceMarker
       if (type === 'payment' || type === 'refund') {
         if (type === 'refund') {
-          check(!request && (current.revision ?? null) === command.revision, 'Account changed. Refresh first.')
+          check((current.revision ?? null) === command.revision, 'Account changed. Refresh first.')
+          if (refundDecline) {
+            check(command.decline === true && command.acknowledged === true &&
+              current.totalPaidCents === cents(command.amount), 'Record the full remaining refundable amount.')
+          }
         }
         if (command.shortcut) {
           const due = command.shortcut === 'full' ? current.outstandingCents : remainingDeposit(current)
@@ -266,6 +310,7 @@ export function execute(db, command, actorUid) {
       }
       const entry = post(current, command, original)
       summary = entry.summary
+      if (refundDecline) check(summary.totalPaidCents === 0, 'Unresolved refundable balance')
       check(request || type === 'refund' || summary.totalPaidCents > 0, 'Cannot reverse the last payment on a confirmed stay')
       // Availability reads must precede all payment writes in this transaction.
       if (command.confirmBooking) {
@@ -277,7 +322,7 @@ export function execute(db, command, actorUid) {
       }
       if (referenceMarker) tx.create(referenceMarker, {operationId, ...audit})
       tx.create(payments.doc(operationId), {...command, ...audit, ...entry})
-      tx.update(sourceRef, {financeRevision: operationId})
+      tx.update(sourceRef, {financeRevision: operationId, ...(refundDecline ? declined : {})})
       tx.update(account, {...summary, revision: operationId, updatedAt: audit.recordedAt})
     }
     // Future invoice delivery can use these immutable receipt identifiers after commit.

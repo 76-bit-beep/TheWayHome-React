@@ -27,7 +27,7 @@ const confirmed = snapshot => new Set(snapshot.docs
 
 export function watchAvailability(update, fail, homepage = false) {
   if (homepage) return onSnapshot(availability(), {includeMetadataChanges:true}, snapshot =>
-    update(new Set(snapshot.docs.map(item => item.id)), snapshot.metadata.fromCache), fail)
+    update(confirmed(snapshot), snapshot.metadata.fromCache), fail)
   return onSnapshot(availability(), snapshot => update(confirmed(snapshot)), fail)
 }
 

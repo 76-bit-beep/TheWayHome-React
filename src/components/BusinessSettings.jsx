@@ -64,8 +64,7 @@ export default function BusinessSettings({onLoad,onError}) {
 }
 
 export function BillingDetails({account,submit}) {
-  return <details className="invoice-form">
-    <summary>Billing details and payment deadline</summary>
+  return <Option title="Billing details and payment deadline">
     <form onSubmit={event=>{
       event.preventDefault()
       const {deadline,...customer}=Object.fromEntries(new FormData(event.currentTarget))
@@ -78,5 +77,5 @@ export function BillingDetails({account,submit}) {
       <small>Issued documents keep their original details.</small>
       <button>Save billing details</button>
     </form>
-  </details>
+  </Option>
 }

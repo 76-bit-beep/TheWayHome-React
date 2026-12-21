@@ -28,6 +28,15 @@
 }
 .payments button { width: auto; margin-right: 8px; color: white; background: #082f6d; cursor: pointer; }
 .payments .secondary { background: white; color: #082f6d; }
+.payments .conflict-action, .payments .refund-decline button {
+  width:100%; min-height:50px; margin:0; font-weight:600;
+}
+.payments .refund-decline strong { color:#942b26; font-size:18px; }
+.payments .refund-ack {
+  display:flex; align-items:center; gap:12px; padding:12px; font-weight:600;
+  color:#86211d; background:#fff1ef; border-radius:8px; cursor:pointer;
+}
+.payments .refund-ack input[type=checkbox] { margin:0; flex:none; width:22px; height:22px; }
 .payments .danger { background: #963b35; }
 .payments button:disabled { opacity: .55; cursor: not-allowed; }
 .payments [role=alert] { color: #922522; }
@@ -35,7 +44,32 @@
 
 .payments details { margin: 10px 0; }
 .payments summary { cursor: pointer; font-weight: 600; padding: 6px 0; }
-.payments .cancel-area { margin-top: 16px; padding-top: 10px; border-top: 1px solid #adcfe6; }
+.payments .cancel-area { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; margin-top: 10px; padding-top: 12px; border-top: 1px solid #adcfe6; }
+.payments .cancel-area button { margin:0; min-height:48px; padding:8px 4px; }
+.payments.billing-section { max-width: 46rem; }
+.payments .bill { max-width:none; }
+.payments .payment-summary { margin: 0 0 12px; }
+.payment-summary .finance-state { margin:8px 0 0; font-size:15px; font-weight:bold; }
+.payments .booking-invoice { border-top:1px solid #bfd8eb; padding: 2px 0; margin-top:16px; }
+.payments .booking-invoice > summary, .payments .payment-options > summary {
+  display:flex; align-items:center; justify-content:space-between; min-height:48px;
+  padding:0 4px; list-style:none;
+}
+.payments .booking-invoice > summary::-webkit-details-marker,
+.payments .payment-options > summary::-webkit-details-marker { display:none; }
+.payments :is(.booking-invoice,.payment-options) > summary::after { content:'▼'; }
+.payments :is(.booking-invoice,.payment-options)[open] > summary::after { content:'▲'; }
+.invoice-actions { display:grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap:8px; }
+.invoice-actions button { background:white; color:#082f6d; margin:0; min-height:48px; padding:9px 5px; font-weight:600; }
+.booking-invoice iframe { width:100%; height:65vh; border:0; }
+.booking-invoice a { display:inline-block; padding:13px 0; }
+.booking-invoice .invoice-email form { grid-template-columns:minmax(0,1fr); }
+.payments .invoice-actions button[aria-expanded=true] { border-color:#175c92; background:#d8eaff; }
+
+.booking-invoice .invoice-version { margin-top:10px; }
+.payments .booking-invoice button:disabled { opacity:1; color:#526a80; background:#edf2f6; }
+@media (max-width: 480px) { .invoice-actions button { font-size:14px; } }
+@media (max-width: 360px) { .invoice-actions { grid-template-columns: 1fr; } }
 .payments input[type=checkbox] { width: auto; min-height: auto; }
 .payments dialog {
   width: min(390px, 90vw);
@@ -45,6 +79,29 @@
   border-radius: 12px;
   padding: 20px;
 }
+.payments .confirmation-actions, .payments .collect-payment {
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px;
+}
+.payments .collect-payment { grid-template-rows:auto auto; align-items:end; }
+.payments .collect-payment label, .payments .pending-part label { font-size:15px; font-weight:600; }
+.payments .collect-payment input[readonly] { background:#fff6dd; color:#874300; }
+.payments .collect-payment button, .payments .confirmation-actions button, .payments .pending-part button {
+  margin:0; min-height:50px; padding:9px 5px; font-weight:600; align-self:stretch;
+}
+.payments .part { background:#176534; }
+.payments .pending-part { display:grid; gap:6px; margin-top:12px; }
+.receipt-reference summary { cursor:pointer; padding:12px 0; font-size:14px; }
+.payments .receipt-reference summary { padding:12px 0; font-weight:400; }
+.payments .remaining { color:#854109; background:#fff3d4; padding:10px; border-radius:6px; }
+.confirmation-amounts { margin:0; }
+.confirmation-amounts div { display:flex; justify-content:space-between; padding:10px 0; border-top:1px solid #d2e3f2; }
+.confirmation-amounts dd { margin:0; font-weight:600; }
+.payments .edit-reservation .option-body form { grid-template-columns:repeat(2,minmax(0,1fr)); }
+@media (max-width:600px) {
+  .payments .edit-reservation .option-body form { grid-template-columns:minmax(0,1fr); }
+}
+.payments .edit-reservation h4 { margin:0; }
+.payments .edit-reservation small { margin:0 0 6px; }
 .payments dialog::backdrop { background: #06295388; }
 .payments dialog form { grid-template-columns: minmax(0,1fr); margin: 0; }
 .payments form label { min-width: 0; }

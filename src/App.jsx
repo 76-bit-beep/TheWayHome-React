@@ -605,25 +605,19 @@ function App() {
         </section>
 {/* FIGTREE CRAFT STALL */}
 
-<section
-  className="figtree-image-banner"
-  id="figtree"
->
+<section className="figtree-strip" id="figtree" aria-labelledby="figtree-heading">
+  <img src={`${base}images/figtree/figtreelogo-128w.webp`} width="58" height="58" loading="lazy" alt="" />
+  <div>
+    <h2 id="figtree-heading">Discover Figtree</h2>
+    <p>Our little craft stall</p>
+  </div>
   <a
     href="https://figtree-88f0e.web.app/"
     target="_blank"
     rel="noopener noreferrer"
-    aria-label="Visit the Figtree Craft Stall website"
-    style={{display: 'block', cursor: 'pointer'}}
+    aria-label="Visit Shop at Figtree Craft Stall (opens in a new tab)"
   >
-    <img width="1800" height="600" decoding="async"
-    src={`${base}images/figtree/figtree-banner.webp`}
-    srcSet={`${base}images/figtree/figtree-banner-600w.webp 600w, ${base}images/figtree/figtree-banner-1200w.webp 1200w, ${base}images/figtree/figtree-banner.webp 1800w`}
-    sizes="(max-width: 750px) 100vw, 1280px"
-    alt="Figtree Craft Stall - Handcrafted items, gifts and local treats"
-    loading="lazy"
-    className="figtree-banner-image"
-  />
+    Visit Shop <span aria-hidden="true">↗</span>
   </a>
 </section>
 

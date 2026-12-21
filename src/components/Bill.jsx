@@ -1,7 +1,7 @@
 import {zar} from '../utils/zar.js'
 import './Bill.css'
 
-function Line({label, cents, tone = '', note}) {
+export function Line({label, cents, tone = '', note}) {
   return <div className={'bill-line ' + tone}>
     <dt><span>{label}</span>{note && <small>{note}</small>}</dt>
     <dd>{zar(cents)}</dd>
