@@ -17,6 +17,8 @@ export default function FinancialStatus({account, archived, conflict, compact = 
   </span>
   const state = position(account)
   if (archived && state !== 'unknown') return <span className="finance-state unknown">
+    {account.totalRefundedCents>0 ? (account.totalPaidCents?'Partially Refunded':'Fully Refunded')
+      : account.totalPaidCents?'Payment Retained':'No payment received'} ·{' '}
     {zar(account.totalPaidCents)} retained{account.totalRefundedCents > 0 && ' · ' + zar(account.totalRefundedCents) + ' refunded'}
   </span>
   const label = account.belowDepositAuthorised && ['waiting','partial'].includes(state)

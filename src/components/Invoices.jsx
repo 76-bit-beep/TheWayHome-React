@@ -29,7 +29,7 @@ function usePdf() {
       else {
         const a=document.createElement('a')
         a.href=link
-        a.download=reference+'-v'+doc.version+'.pdf'
+        a.download=(doc.refundReference ?? reference+'-v'+doc.version)+'.pdf'
         a.click()
         setTimeout(()=>URL.revokeObjectURL(link),30000)
       }
@@ -47,7 +47,8 @@ function PdfPreview({url,title}) {
 function PdfActions({document:doc,reference,refresh,latest}) {
   const {url,busy,error,run,close}=usePdf()
   return <section className="invoice-version">
-    <strong>{latest?'Latest document':'Previous document'} &middot; {titles[doc.stage]} &middot; v{doc.version}</strong>
+    <strong>{latest?'Latest document':'Previous document'} &middot; {doc.title ?? titles[doc.stage]} &middot; v{doc.version}</strong>
+    {doc.refundReference && <div>{doc.refundReference}</div>}
     <p>{doc.date} · {doc.status}</p>
     {doc.status==='Ready'?<>
       <button disabled={busy} onClick={()=>url?close():run('view',doc,reference)}>{url?'Close PDF':'View PDF'}</button>
@@ -71,7 +72,7 @@ export function BookingInvoice({booking,account}) {
   const [loading,setLoading]=useState(false)
   const [message,setMessage]=useState('')
   const pdf=usePdf()
-  const pending=['pending','declined'].includes(booking.status)
+  const pending=booking.status==='pending' || (booking.status==='declined' && !account.totalRefundedCents)
   const latest=row?.documents.find(doc=>doc.id===row.latestId)
   const ready=latest?.status==='Ready'
   const busy=loading || pdf.busy
@@ -166,7 +167,8 @@ export default function Invoices({style,bookings}) {
     read()
     return ()=>{active=false; clearTimeout(timer)}
   },[open,version,bookings])
-  const matches=rows.filter(row=>(row.reference+' '+row.customer.name).toLowerCase().includes(query.trim().toLowerCase()))
+  const matches=rows.filter(row=>[row.reference,row.customer.name,...row.documents.map(doc=>doc.refundReference)]
+    .join(' ').toLowerCase().includes(query.trim().toLowerCase()))
   return <details className="admin-advanced invoices" style={style} onToggle={event=>setOpen(event.currentTarget.open)}>
     <summary>Invoices</summary>
     <small>{productionFinance ? 'See each document for email status.' : 'Test capture only. No external email delivery.'}</small>
@@ -178,7 +180,7 @@ export default function Invoices({style,bookings}) {
         Current total {zar(row.total)} · Net received {zar(row.received)} · Outstanding {zar(row.balance)}
         <br/>{row.status} {row.balance>0 && ' · Due '+row.deadline} {row.overdue && <strong className="overdue">Overdue</strong>}
       </>}>
-      {row.refunded>0 && <p>Refunded {zar(row.refunded)} · Review any credit adjustment separately.</p>}
+      {row.refunded>0 && <p>Refunded {zar(row.refunded)} · Net retained {zar(row.received)}</p>}
       {!row.documents.length && <p>No payment document prepared.</p>}
       {!!row.documents.length && !row.latestId && <p>Earlier documents do not reflect the current balance. Use the summary above.</p>}
       <Versions row={row} refresh={refresh}/>

@@ -4,7 +4,7 @@ import {terms} from './pricing.js'
 import {authoritativeQuote} from './pricingStore.js'
 import {requirement, remainingDeposit} from './deposit.js'
 import {createHash, randomUUID} from 'node:crypto'
-import {checkRequestConflict, confirm, cancel, manualRequest, editBooking} from './reservations.js'
+import {checkRequestConflict, confirm, prepareCancellation, manualRequest, editBooking} from './reservations.js'
 import {FieldValue} from 'firebase-admin/firestore'
 import {isDeepStrictEqual} from 'node:util'
 import {cents, historicalAmount, agreedCents, post, requireValid, summarize} from './ledger.js'
@@ -188,7 +188,9 @@ export function execute(db, command, actorUid) {
     }
     if (type === 'cancel') {
       check(!request, 'Select a confirmed reservation')
-      return finish(await cancel(tx, db, snapshot, account, current, audit))
+      check(command.revision === undefined || command.revision === (current?.revision ?? null), 'Account changed. Refresh first.')
+      const apply = await prepareCancellation(tx, db, snapshot, account, current, audit)
+      return finish(apply())
     }
     check(request ? record.status === 'pending' && !record.bookingId
       : (record.status === 'confirmed' || (type === 'refund' && record.status === 'cancelled'))
@@ -317,7 +319,23 @@ export function execute(db, command, actorUid) {
         const confirmed = await confirm(tx, db, snapshot, account, {...current, ...summary}, command, audit)
         summary = {...summary, ...confirmed}
       }
-      if (!request && current.reference) {
+      if (type === 'refund') {
+        let apply
+        if (command.cancel) {
+          check(command.cancel === 'full' ? !summary.totalPaidCents : summary.totalPaidCents > 0,
+            'Check the remaining balance and refund option.')
+          apply = await prepareCancellation(tx, db, snapshot, account, current, audit)
+        }
+        const cancelled = !!apply || refundDecline || record.status === 'cancelled'
+        const refund = {amountCents:-entry.amountCents, method:command.method, date:command.refundedOn,
+          reason:command.reason, previousCents:current.totalRefundedCents ?? 0}
+        await schedule(tx,db,account,{...current,...summary,refund,cancelledAt:cancelled},
+          record,sourceId,operationId,audit,type)
+        if (apply) apply()
+        else if (cancelled && !current.cancelledAt) {
+          tx.update(account,{cancelledAt:record.cancelledAt ?? audit.recordedAt})
+        }
+      } else if (!request && current.reference) {
         await schedule(tx,db,account,{...current,...summary},record,sourceId,operationId,audit,type)
       }
       if (referenceMarker) tx.create(referenceMarker, {operationId, ...audit})

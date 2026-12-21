@@ -25,6 +25,64 @@ function usePaymentDialog() {
   return {dialog,today}
 }
 
+export function CancellationDialog({account,submit,busy,error,close}) {
+  const {dialog,today}=usePaymentDialog()
+  const [operationId]=useState(()=>crypto.randomUUID())
+  const [choice,setChoice]=useState('full')
+  const [partial,setPartial]=useState('')
+  const [ack,setAck]=useState(false)
+  const available=account.totalPaidCents ?? 0
+  const refund=available>0 && choice!=='retain'
+  const amount=choice==='full'?available:hundredths(partial)
+  const valid=amount>0 && (choice==='full' || amount<available)
+  return <dialog ref={dialog} aria-label="Cancel Reservation" className="refund-decline cancellation"
+    onCancel={event=>{event.preventDefault();if(!busy)close()}}>
+    <h3>Cancel Reservation</h3>
+    <p>Cancellation releases the reserved dates. The website records refunds only and cannot transfer money.</p>
+    <form onSubmit={async event=>{
+      event.preventDefault()
+      if(busy || (refund && (!valid || !ack)))return
+      const {method,refundedOn}=Object.fromEntries(new FormData(event.currentTarget))
+      const common={operationId,revision:account.revision ?? null}
+      const command=refund ? {...common,type:'refund',cancel:choice,acknowledged:ack,
+        amount:decimal(amount),method,refundedOn,reason:'Reservation cancelled',reference:'Refund '+operationId}
+        : {...common,type:'cancel'}
+      if(await submit(command,refund?'Refund recorded. Reservation cancelled.':'Reservation cancelled. Payments preserved.'))close()
+    }}>
+      {account.totalReceivedCents>0 && <>
+        <div>Original booking value · {zar(account.agreedTotalCents)}</div>
+        <div>Total payments received · {zar(account.totalReceivedCents)}</div>
+        {account.totalRefundedCents>0 && <div>Previous refunds · {zar(account.totalRefundedCents)}</div>}
+        <b>Remaining refundable amount · {zar(available)}</b>
+      </>}
+      {available>0 && <label>Refund option<select value={choice} onChange={event=>{
+        setChoice(event.target.value);setAck(false)
+      }}>
+        <option value="full">Full refund</option>
+        <option value="partial" disabled={available<2}>Partial refund</option>
+        <option value="retain">Cancel without refund</option>
+      </select></label>}
+      {refund && <>
+        <label>Refund amount (ZAR)<input required inputMode="decimal" readOnly={choice==='full'}
+          value={choice==='full'?decimal(available):partial}
+          onChange={event=>{setPartial(event.target.value);setAck(false)}}/></label>
+        {!valid && <small>Enter a positive amount below {zar(available)} or choose Full refund.</small>}
+        <div className="refund-fields">
+          <label>Refund method<select name="method"><option>EFT</option><option>Cash</option><option>Card</option><option>Other</option></select></label>
+          <label>Refund date<input type="date" name="refundedOn" defaultValue={today} max={today} required/></label>
+        </div>
+      </>}
+      {available>0 && <b aria-live="polite">Net amount retained · {refund && !valid?'—':zar(available-(refund?amount:0))}</b>}
+      {refund && <label className="refund-ack"><input type="checkbox" required checked={ack}
+        onChange={event=>setAck(event.target.checked)}/>I confirm that the customer has been refunded.</label>}
+      {error && <span role="alert">{error}</span>}
+      <button type="button" className="secondary" disabled={busy} onClick={close}>Back</button>
+      <button className="danger" disabled={busy || (refund && (!ack || !valid))}>
+        {refund?'Refund & Cancel':'Cancel Reservation'}</button>
+    </form>
+  </dialog>
+}
+
 function RefundDeclineDialog({account,submit,busy,error,close}) {
   const {dialog,today}=usePaymentDialog()
   const [acknowledged,setAcknowledged]=useState(false)

@@ -109,7 +109,8 @@ export async function confirm(tx, db, snapshot, account, current, command, audit
   return {bookingId: booking.id}
 }
 
-export async function cancel(tx, db, snapshot, account, current, audit) {
+// Read ownership before scheduling a document, then apply all writes together.
+export async function prepareCancellation(tx, db, snapshot, account, current, audit) {
   const booking = snapshot.data()
   check(booking.status === 'confirmed', 'Reservation is no longer active')
   const nights = await availability(tx, db, booking)
@@ -117,16 +118,19 @@ export async function cancel(tx, db, snapshot, account, current, audit) {
     (n.data()?.bookingId === snapshot.id && n.data()?.status === 'confirmed')),
   'Calendar ownership mismatch. Nothing was released.')
   const changes = {status: 'cancelled', cancelledBy: audit.actorUid, cancelledAt: audit.recordedAt}
+  let request
   if (booking.requestId) {
-    const request = await tx.get(db.collection('bookingRequests').doc(booking.requestId))
+    request = await tx.get(db.collection('bookingRequests').doc(booking.requestId))
     check(request.data()?.bookingId === snapshot.id && request.data().status === 'accepted',
       'Original request mismatch')
-    tx.update(request.ref, changes)
   }
-  for (const night of nights) if (night.exists) tx.delete(night.ref)
-  tx.update(snapshot.ref, changes)
-  if (current) tx.update(account, {cancelledAt: audit.recordedAt})
-  return {cancelled: true}
+  return () => {
+    if (request) tx.update(request.ref, changes)
+    for (const night of nights) if (night.exists) tx.delete(night.ref)
+    tx.update(snapshot.ref, changes)
+    if (current) tx.update(account, {cancelledAt: audit.recordedAt})
+    return {cancelled: true}
+  }
 }
 
 export async function editBooking(tx,db,snapshot,account,current,command,audit) {

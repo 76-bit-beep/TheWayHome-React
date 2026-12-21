@@ -22,9 +22,12 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
     requireValid(!current.agreement?.enabled || /^4\d{9}$/.test(current.registration),'VAT registration missing')
   }
   const day = today()
-  let reference = current.reference
+  const refund = current.refund
+  const standalone = refund && !current.reference
+  const refundReference = refund && (standalone ? 'RF-' : 'CN-') + operationId
+  let reference = standalone ? current.refundSeries ?? refundReference : current.reference
   const due = current.deadline ?? deadline(stay.checkIn,business.days,day)
-  const customer = current.customer ?? {name:stay.guestName,email:stay.email || '',address:'',vat:''}
+  const customer = current.customer ?? {name:stay.guestName || stay.name || 'Guest',email:stay.email || '',address:'',vat:''}
   if (confirming) {
     const year = day.slice(0,4)
     const counter = db.doc('invoiceCounters/'+year)
@@ -45,7 +48,7 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
     : confirming && current.totalPaidCents ? 'deposit'
     : event === 'refund' || event === 'reversal' ? 'correction'
     : previous ? 'adjustment' : 'statement'
-  const {checkIn,checkOut,guests} = stay
+  const {checkIn=null,checkOut=null,guests=null} = stay
   const {agreedTotalCents,totalPaidCents,outstandingCents} = current
   const delivery={eventId:reference+'-'+stage+'-v'+version,to:customer.email,bcc:stage==='paid' ? business.copy : null}
   // Earlier versions may predate the delivery queue.
@@ -59,15 +62,16 @@ export async function schedule(tx,db,account,current,stay,bookingId,operationId,
   }
   tx.create(jobRef(db,operationId),{...audit,...(production ? {production:true} : {}),...(db.databaseId === 'owner-review' ? {ownerReview:true} : {}),version,stage,reference,accountId:account.id,
     event,bookingId,paymentStatus:current.paymentStatus,cancelled:!!current.cancelledAt,
+    ...(refund ? {refund:{...refund,reference:refundReference,invoice:current.reference ?? null}} : {}),
     guest:{name:stay.guestName ?? customer.name,email:stay.email ?? '',phone:stay.phone ?? ''},
     quotedTotalCents:Math.round((stay.originalQuotedTotal ?? stay.quotedTotal ?? agreedTotalCents/100)*100),
     previousTotalCents:previous?.agreedTotalCents ?? null,previousDepositCents:previous?.requiredDepositCents ?? null,
     editRevision:current.editRevision ?? null,
     business,customer,checkIn,checkOut,guests,deadline:due,agreement:current.agreement ?? null,
     registration:current.registration || '',requiredDepositCents:current.requiredDepositCents ?? null,
-    agreedTotalCents,totalPaidCents,outstandingCents,totalRefundedCents:current.totalRefundedCents ?? 0,
+    agreedTotalCents,totalPaidCents,outstandingCents:current.cancelledAt ? 0 : outstandingCents,totalRefundedCents:current.totalRefundedCents ?? 0,
     delivery})
-  tx.update(account,{documentVersion:version})
+  tx.update(account,{documentVersion:version,...(standalone ? {refundSeries:reference} : {})})
 }
 
 export async function generate(db,id,render = renderPdf) {
@@ -76,7 +80,7 @@ export async function generate(db,id,render = renderPdf) {
   const snapshot = (await job.get()).data()
   if (!snapshot) return
   const event=snapshot.delivery.eventId
-  if((await target.get()).exists) return processEmail(db,event)
+  if((await target.get()).exists) return snapshot.refund ? undefined : processEmail(db,event)
   try {
     const ledger = db.collection('bookingAccounts').doc(snapshot.accountId).collection('payments')
     const records = await ledger.where('recordedAt','<=',snapshot.recordedAt).orderBy('recordedAt').get()
@@ -91,7 +95,7 @@ export async function generate(db,id,render = renderPdf) {
     const bytes = Buffer.from(await render({...snapshot,issued,history}))
     await db.runTransaction(async tx => {
       if ((await tx.get(target)).exists) return
-      await ready(tx,db,event)
+      if (!snapshot.refund) await ready(tx,db,event)
       let chunks = 0
       for (let offset=0;offset<bytes.length;offset+=500000) {
         tx.create(target.collection('parts').doc(String(chunks++)),{bytes:bytes.subarray(offset,offset+500000)})
@@ -103,30 +107,36 @@ export async function generate(db,id,render = renderPdf) {
     throw Error('PDF generation failed')
   }
   // Email failures cannot change the issued document or ledger.
-  await processEmail(db,event).catch(()=>{})
+  if (!snapshot.refund) await processEmail(db,event).catch(()=>{})
 }
 
 async function list(db) {
   const [refs,jobs] = await Promise.all([db.collection('invoices').get(),db.collection('documentJobs').get()])
+  // Group refund-only histories without allocating an invoice or advancing its counter.
+  const groups = new Map(refs.docs.map(doc=>[doc.id,doc.data()]))
   const documents = await Promise.all(jobs.docs.map(async doc => {
+    const {refund,accountId,bookingId,customer} = doc.data()
+    if (refund && !refund.invoice) groups.set(doc.data().reference,{accountId,bookingId,customer})
     const {reference,version,stage,recordedAt,agreedTotalCents,totalPaidCents,requiredDepositCents,totalRefundedCents} = doc.data()
     const issued = (await documentRef(db,doc.id).get()).data()
     const status = issued ? 'Ready' : (await db.doc('documentFailures/'+doc.id).get()).exists ? 'Failed' : 'Pending'
-    return {id:doc.id,reference,version,stage,status,agreedTotalCents,totalPaidCents,requiredDepositCents,totalRefundedCents,email:await emailStatus(db,doc.data().delivery.eventId),date:today(recordedAt.toMillis()),hash:issued?.hash ?? ''}
+    return {id:doc.id,reference,version,stage,status,agreedTotalCents,totalPaidCents,requiredDepositCents,totalRefundedCents,
+      ...(refund ? {refundReference:refund.reference,title:refund.invoice?'Credit note':'Refund confirmation'} : {}),
+      email:refund ? null : await emailStatus(db,doc.data().delivery.eventId),date:today(recordedAt.toMillis()),hash:issued?.hash ?? ''}
   }))
-  return Promise.all(refs.docs.map(async doc => {
-    const {accountId,bookingId} = doc.data()
+  return Promise.all([...groups].map(async ([reference,{accountId,bookingId,customer}]) => {
     const a = (await db.collection('bookingAccounts').doc(accountId).get()).data()
-    const balance = a.cancelledAt ? 0 : a.outstandingCents
-    const versions=documents.filter(d=>d.reference===doc.id).sort((a,b)=>a.version-b.version)
+    const cancelled = !!a.cancelledAt
+    const balance = cancelled ? 0 : a.outstandingCents
+    const versions=documents.filter(d=>d.reference===reference).sort((a,b)=>a.version-b.version)
     const latest=versions.at(-1)
     const current=latest && latest.version===a.documentVersion && latest.agreedTotalCents===a.agreedTotalCents &&
       latest.totalPaidCents===a.totalPaidCents && latest.requiredDepositCents===(a.requiredDepositCents ?? null) &&
       latest.totalRefundedCents===(a.totalRefundedCents ?? 0)
-    return {reference:doc.id,bookingId,latestId:current ? latest.id : null,customer:a.customer,total:a.agreedTotalCents,received:a.totalPaidCents,
-      balance,status:a.cancelledAt ? 'Cancelled' : a.paymentStatus==='paid' && balance===0 && a.totalPaidCents===a.agreedTotalCents && a.agreedTotalCents>0 ? 'PAID IN FULL'
+    return {reference,bookingId,latestId:current ? latest.id : null,customer:a.customer ?? customer,total:a.agreedTotalCents,received:a.totalPaidCents,
+      balance,status:cancelled ? 'Cancelled' : a.paymentStatus==='paid' && balance===0 && a.totalPaidCents===a.agreedTotalCents && a.agreedTotalCents>0 ? 'PAID IN FULL'
         : a.totalRefundedCents && !a.totalPaidCents ? 'Fully refunded' : a.paymentStatus.replaceAll('_',' '),
-      deadline:a.deadline,overdue:overdue(a.deadline,balance),refunded:a.totalRefundedCents || 0,
+      deadline:a.deadline ?? null,overdue:overdue(a.deadline,balance),refunded:a.totalRefundedCents || 0,
       documents:versions}
   }))
 }

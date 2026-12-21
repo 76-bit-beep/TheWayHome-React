@@ -144,6 +144,9 @@ export function validate(data) {
   } else if (type === 'decline' && data.conflict !== undefined) {
     fields.push('conflict')
     requireValid(source === 'bookingRequests' && data.conflict === true, 'Expected conflicting request')
+  } else if (type === 'cancel' && data.revision !== undefined) {
+    fields.push('revision')
+    requireValid(data.revision === null || validId(data.revision), 'Invalid revision')
   } else if (['overview', 'inspect', 'cancel', 'decline'].includes(type)) {
     // No client-supplied financial fields.
   } else if (type === 'configure') {
@@ -160,6 +163,12 @@ export function validate(data) {
     validateHistory(data)
   } else if (type === 'refund') {
     fields.push('amount','reference','method','refundedOn','reason','revision')
+    if (data.cancel !== undefined) {
+      fields.push('cancel','acknowledged')
+      requireValid(source === 'bookings' && ['full','partial'].includes(data.cancel) &&
+        data.acknowledged === true && ['EFT','Cash','Card','Other'].includes(data.method),
+      'Confirm the external refund before cancellation')
+    }
     if (source === 'bookingRequests') {
       fields.push('decline','acknowledged')
       requireValid(data.decline === true && data.acknowledged === true && validId(data.revision)

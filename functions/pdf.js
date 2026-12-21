@@ -20,14 +20,16 @@ export function documentStatus(data) {
 export async function renderPdf(data) {
   const {business:b,customer:c,guest=c,agreement:a,reference,issued,deadline,
     agreedTotalCents:total,totalPaidCents:net,outstandingCents:due}=data
-  const status=documentStatus(data)
-  const title=data.stage==='deposit'?'Deposit confirmation'
+  const {refund}=data
+  const status=refund ? (data.cancelled?'CANCELLED  /  ':'')+(net?'PARTIALLY REFUNDED':'FULLY REFUNDED') : documentStatus(data)
+  const title=refund ? (refund.invoice?'Credit note':'Refund confirmation')
+    :data.stage==='deposit'?'Deposit confirmation'
     :data.stage==='paid' && status==='PAID IN FULL'?'Final paid invoice'
     :data.stage==='adjustment'?'Booking adjustment'
     :data.event==='refund'?'Refund statement'
     :data.stage==='correction'?'Payment correction':'Payment statement'
   const pdf=await PDFDocument.create()
-  pdf.setTitle(reference+' - '+title+' - '+b.name)
+  pdf.setTitle((refund?.reference ?? reference)+' - '+title+' - '+b.name)
   const [regular,bold,serif,italic]=await Promise.all([
     StandardFonts.Helvetica,StandardFonts.HelveticaBold,StandardFonts.TimesRoman,StandardFonts.TimesRomanItalic
   ].map(font=>pdf.embedFont(font)))
@@ -70,7 +72,7 @@ export async function renderPdf(data) {
     text(b.name,left,794,27,serif,white,'left',245)
     text('Self-Catering \u00b7 Vredenburg',left,773,12,italic,sand)
     text(title,right,800,21,serif,white,'right',258)
-    text(reference+'   /   v'+data.version,right,778,11,bold,sand,'right',258)
+    text(refund?.reference ?? reference+'   /   v'+data.version,right,778,11,bold,sand,'right',258)
     text('Issued '+longDate(issued),left,728,10.5,regular,sage)
     text(status,right,728,12,bold,olive,'right')
     box(left,716,span,1,gold)
@@ -98,7 +100,8 @@ export async function renderPdf(data) {
   next()
   heading('Your Stay')
   const nights=(Date.parse(data.checkOut)-Date.parse(data.checkIn))/86400000
-  text('The Cottage    /    '+data.guests+' guest'+(data.guests===1?'':'s')+'    /    '+nights+' night'+(nights===1?'':'s'),left,y,11,bold)
+  const stay=['The Cottage',data.guests && data.guests+' guest'+(data.guests===1?'':'s'),nights && nights+' night'+(nights===1?'':'s')]
+  text(stay.filter(Boolean).join('    /    '),left,y,11,bold)
   text('Booking '+(data.bookingId || reference),right,y,10,regular,sage,'right',265)
   y-=23
   text('Check-in   '+longDate(data.checkIn),left,y)
@@ -110,6 +113,11 @@ export async function renderPdf(data) {
   }
   if(a?.enabled && data.registration)detail('VAT registration: '+data.registration)
   if(!a)detail('Historical VAT treatment unknown.')
+  if(refund) {
+    if(refund.invoice)detail('Original invoice: '+refund.invoice)
+    detail('Refund date: '+longDate(refund.date)+'    /    Method: '+refund.method)
+    detail('Reason: '+refund.reason)
+  }
   y-=24
   const charges=[],payments=[]
   const quoted=data.quotedTotalCents ?? total
@@ -133,6 +141,17 @@ export async function renderPdf(data) {
   payments.push(['Deposit received',deposit],['Additional payments',additional])
   if(data.totalRefundedCents)payments.push(['Refunds',-data.totalRefundedCents])
   if(reversals)payments.push(['Reversals',reversals])
+  if(refund) {
+    payments.length=0
+    payments.push(['Original payments',net+data.totalRefundedCents],['Previous refunds',-refund.previousCents],
+      ['Current refund',-refund.amountCents])
+    if(a?.enabled) {
+      // Round the cumulative gross credit so split refunds retain the original VAT rounding.
+      const vat=gross=>Math.round(gross*a.bps/(10000+a.bps))
+      const credit=vat(data.totalRefundedCents)-vat(refund.previousCents)
+      payments.push(['Refund excluding VAT',refund.amountCents-credit],['VAT in refund',credit])
+    }
+  }
   const rows=Math.max(charges.length,payments.length)
   room(128+rows*21)
   text('Accommodation charges',left,y,16,serif,olive)
@@ -150,13 +169,13 @@ export async function renderPdf(data) {
   box(left,y+7,span,.65,gold)
   y-=10
   amount('Total accommodation cost',total,left,y,true)
-  amount('Total net payments received',net,left+270,y,true)
+  amount(refund?'Net amount retained':'Total net payments received',net,left+270,y,true)
   y-=12
   box(left,y,span,36,sand)
-  text(data.cancelled?'Cancelled stay - ledger balance':'Outstanding balance',left+12,y-23,13,bold,olive)
-  text(money(due),right-12,y-24,17,bold,olive,'right')
+  text(refund?'Amount refunded':data.cancelled?'Cancelled stay - ledger balance':'Outstanding balance',left+12,y-23,13,bold,olive)
+  text(money(refund?refund.amountCents:due),right-12,y-24,17,bold,olive,'right')
   y-=52
-  if(due>0 && deadline && !data.cancelled)detail('Balance due '+longDate(deadline)+'    /    Payment reference '+reference)
+  if(!refund && due>0 && deadline && !data.cancelled)detail('Balance due '+longDate(deadline)+'    /    Payment reference '+reference)
   y-=20
   function table(continued=false) {
     heading('Payment history'+(continued?' (continued)':''),68)
@@ -181,7 +200,7 @@ export async function renderPdf(data) {
     box(left,y+16,span,.45,gold)
   }
   if(!entries.length)detail('No payments recorded.')
-  if(due>0 && !data.cancelled && ((b.bank && b.number) || b.instructions?.trim())) {
+  if(!refund && due>0 && !data.cancelled && ((b.bank && b.number) || b.instructions?.trim())) {
     y-=10
     heading('Payment instructions',75)
     if(b.bank && b.number) {

@@ -8,7 +8,7 @@ import Bill, {Line} from './Bill.jsx'
 import {terms} from '../../functions/pricing.js'
 import {paymentHistory} from '../utils/paymentHistory.js'
 import ReconcilePayments from './ReconcilePayments.jsx'
-import DepositControls, {ConflictAction, RefundControl} from './DepositControls.jsx'
+import DepositControls, {CancellationDialog, ConflictAction, RefundControl} from './DepositControls.jsx'
 import {remainingDeposit, defaultDepositBps, requirement} from '../../functions/deposit.js'
 import {useRef, useState} from 'react'
 import {finance} from '../utils/adminFinance.js'
@@ -48,6 +48,7 @@ export default function PaymentPanel({booking, priceVerified, conflict, confirma
   const source = pending || declined ? 'bookingRequests' : 'bookings'
   const sourceId = booking.id
   const [editing,setEditing] = useState(null)
+  const [cancelling,setCancelling] = useState(null)
   const [error, setError] = useState('')
   const [draftRevision, setDraftRevision] = useState()
   const dirty = draftRevision !== undefined && draftRevision === account?.revision
@@ -76,14 +77,14 @@ export default function PaymentPanel({booking, priceVerified, conflict, confirma
     setError('')
     try {
       const result = await finance({source, sourceId, ...command})
-      if (command.decline || command.confirmBooking || ['confirm', 'cancel', 'decline'].includes(command.type)) notify(success, result.bookingId)
+      if (command.cancel || command.decline || command.confirmBooking || ['confirm', 'cancel', 'decline'].includes(command.type)) notify(success, result.bookingId)
       else {
         setDirty(false)
         setMessage(success)
       }
       return true
     } catch (err) {
-      const failure = command.decline
+      const failure = command.type === 'refund'
         ? err.message + ' Check Payment History. If the refund is missing, retry recording it. Do not transfer the money again.'
         : err.message
       setError(failure)
@@ -215,9 +216,11 @@ export default function PaymentPanel({booking, priceVerified, conflict, confirma
         </>}
         {!archived && <div className="cancel-area"><button type="button" className="danger" disabled={!!editing || (pending && account.totalPaidCents > 0)}
           onClick={() => {
-            if (window.confirm(pending ? 'Decline this request?' :
-              'Cancel this stay and release its dates? Payments are preserved. No refund will be issued.')) {
-              submit({type: pending ? 'decline' : 'cancel'}, pending ? 'Request declined.' : 'Reservation cancelled. Payments preserved.')
+            if (!pending) {
+              setError('')
+              setCancelling(account)
+            } else if (window.confirm('Decline this request?')) {
+              submit({type:'decline'}, 'Request declined.')
             }
           }}>{pending ? 'Decline request' : 'Cancel reservation'}</button>
           {!pending && !editing && <button type="button" disabled={busy || dirty}
@@ -226,6 +229,8 @@ export default function PaymentPanel({booking, priceVerified, conflict, confirma
         </>}
       </>}
     </fieldset>
+    {cancelling && <CancellationDialog account={cancelling} submit={submit}
+      busy={busy} error={error} close={()=>setCancelling(null)}/>}
     <fieldset disabled={busy}>
       {editing && <EditBooking {...editing} submit={submit} close={()=>setEditing(null)}
         stale={!account || account.revision !== editing.account.revision ||

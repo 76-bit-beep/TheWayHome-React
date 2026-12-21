@@ -32,6 +32,10 @@
   width:100%; min-height:50px; margin:0; font-weight:600;
 }
 .payments .refund-decline strong { color:#942b26; font-size:18px; }
+.payments .cancellation { max-height:90dvh; overflow:auto; }
+.payments .cancellation form { gap:8px; }
+.payments .refund-fields { display:flex; flex-wrap:wrap; gap:10px; }
+.payments .refund-fields label { flex:1 1 145px; min-width:0; }
 .payments .refund-ack {
   display:flex; align-items:center; gap:12px; padding:12px; font-weight:600;
   color:#86211d; background:#fff1ef; border-radius:8px; cursor:pointer;
