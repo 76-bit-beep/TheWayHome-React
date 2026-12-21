@@ -115,6 +115,8 @@ export default defineConfig(({ mode }) => ({
           {tag:'meta', attrs:{name:'robots',content:'noindex, nofollow'}, injectTo:'head-prepend'},
           {tag:'meta', attrs:{'http-equiv':'Content-Security-Policy',content:"connect-src 'none'; form-action 'none'; base-uri 'none'"}, injectTo:'head-prepend'},
         ]
+        const image = seoConfig.productionUrl + '/images/cottage/cottage_bedroom.jpg'
+        const imageAlt = 'Double bedroom at The Cottage, The Way Home in Vredenburg'
         const canonicalTags = mode === seoConfig.launchMode
           ? [
               {
@@ -143,16 +145,22 @@ export default defineConfig(({ mode }) => ({
                   tag: 'meta',
                   attrs: {
                     property: 'og:image',
-                    content: `${seoConfig.productionUrl}/images/homepage/home_01.jpg`,
+                    content: image,
                   },
                   injectTo: 'head',
                 },
-                {tag:'meta',attrs:{name:'twitter:card',content:'summary'},injectTo:'head'},
                 ...Object.entries({
-                  'og:image:alt': 'Entrance to The Way Home self-catering accommodation in Vredenburg',
+                  'twitter:card': 'summary',
+                  'twitter:title': 'Self-Catering Accommodation in Vredenburg | The Way Home',
+                  'twitter:description': "Private self-catering cottage for up to five guests on South Africa's West Coast.",
+                  'twitter:image': image,
+                  'twitter:image:alt': imageAlt,
+                }).map(([name, content]) => ({tag:'meta', attrs:{name, content}, injectTo:'head'})),
+                ...Object.entries({
+                  'og:image:alt': imageAlt,
                   'og:image:type': 'image/jpeg',
-                  'og:image:width': '315',
-                  'og:image:height': '180',
+                  'og:image:width': '1200',
+                  'og:image:height': '1600',
                 }).map(([property, content]) => ({
                   tag: 'meta',
                   attrs: { property, content },
@@ -167,7 +175,7 @@ export default defineConfig(({ mode }) => ({
             },
             children: JSON.stringify(mode === seoConfig.launchMode ? {
               ...lodgingSchema, url: seoConfig.productionUrl + '/',
-              image: seoConfig.productionUrl + '/images/homepage/home_01.jpg'
+              image
             } : lodgingSchema),
             injectTo: 'head',
           },

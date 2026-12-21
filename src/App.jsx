@@ -32,7 +32,7 @@ const photoDescriptions = [
 ]
 
 // Property details
-const address = '1 Ibis Street, Vredenburg, 7380, South Africa'
+const address = '1 Ibis Street, Vredenburg, Western Cape, 7380, South Africa'
 
 const phoneDisplay = '+27 72 375 6637'
 const phoneLink = '+27723756637'
@@ -235,6 +235,17 @@ function App() {
   const [photoIndex, setPhotoIndex] = useState(0)
   const [menuOpen, setMenuOpen] = useState(false)
   const [bookingOpen, setBookingOpen] = useState(false)
+
+  // React mounts after the browser's initial fragment navigation. Hosting
+  // emulation can append the original query after the fragment.
+  useEffect(() => {
+    const [target, ...query] = window.location.hash.slice(1).split('?')
+    if (!['accommodation','booking','contact'].includes(target)) return
+    if (query.length && !window.location.search) {
+      window.history.replaceState(null, '', window.location.pathname + '?' + query.join('?') + '#' + target)
+    }
+    document.getElementById(target)?.scrollIntoView()
+  }, [])
 
   function changePhoto(direction) {
     setPhotoIndex(current =>
@@ -498,7 +509,7 @@ function App() {
 
               <button
                 type="button"
-                className="booking-button"
+                id="booking" className="booking-button"
                 onClick={() =>
                   setBookingOpen(true)
                 }
@@ -546,6 +557,8 @@ function App() {
 
             <p>
               <span>☎</span>
+              <a href={demo ? undefined : 'tel:+27227133134'}>+27 22 713 3134</a>
+              <br />
               <a href={demo ? undefined : `tel:${phoneLink}`}>
                 {phoneDisplay}
               </a>

@@ -1,16 +1,18 @@
 // Run against npm run build -- --mode preview. Never load an unverified production bundle.
+import process from 'node:process'
 import assert from 'node:assert/strict'
 import {existsSync, readFileSync, readdirSync} from 'node:fs'
 import {chromium} from 'playwright-core'
 import {preview} from 'vite'
 
-assert.match(readFileSync('dist/index.html','utf8'),/noindex, nofollow/)
-assert.equal(existsSync('dist/admin'),false)
-assert.equal(existsSync('dist/images/homepage/design-reference.png'),false)
-for (const name of readdirSync('dist/assets').filter(name=>name.endsWith('.js'))) {
-  assert.doesNotMatch(readFileSync('dist/assets/'+name,'utf8'),/firebaseapp|thewayhome-f20bd|firestore\.googleapis|financialOperation|AdminLogin/)
+const outDir=process.env.TWH_PREVIEW_DIR || 'dist'
+assert.match(readFileSync(outDir+'/index.html','utf8'),/noindex, nofollow/)
+assert.equal(existsSync(outDir+'/admin'),false)
+assert.equal(existsSync(outDir+'/images/homepage/design-reference.png'),false)
+for (const name of readdirSync(outDir+'/assets').filter(name=>name.endsWith('.js'))) {
+  assert.doesNotMatch(readFileSync(outDir+'/assets/'+name,'utf8'),/firebaseapp|thewayhome-f20bd|firestore\.googleapis|financialOperation|AdminLogin/)
 }
-const server=await preview({mode:'preview',preview:{host:'127.0.0.1',port:5193,strictPort:true}})
+const server=await preview({mode:'preview',build:{outDir},preview:{host:'127.0.0.1',port:5193,strictPort:true}})
 const origin='http://127.0.0.1:5193'
 const browser=await chromium.launch({channel:'chrome',headless:true})
 try {

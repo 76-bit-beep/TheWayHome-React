@@ -3,10 +3,7 @@ import {StrictMode} from 'react'
 import {createRoot} from 'react-dom/client'
 import './index.css'
 
-const isAdminPage = window.location.pathname
-  .replace(/\/+$/, '')
-  .replace(/\/index\.html$/, '')
-  .endsWith('/admin')
+const isAdminPage = /^\/admin(?:\/|$)/.test(window.location.pathname)
 
 const loadPage = async () => {
   if (import.meta.env.MODE === 'preview' && /\/admin(?:\/|$)/i.test(window.location.pathname)) {

@@ -4,7 +4,7 @@ export const lodgingSchema = {
   name: 'The Way Home',
   description:
     "Private self-catering cottage in Vredenburg on South Africa's West Coast, accommodating up to five guests.",
-  telephone: '+27723756637',
+  telephone: ['+27227133134', '+27723756637'],
   email: 'info@thewayhome.co.za',
   address: {
     '@type': 'PostalAddress',

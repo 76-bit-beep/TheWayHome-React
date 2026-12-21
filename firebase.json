@@ -29,32 +29,24 @@
       "**/node_modules/**",
       "**/design-reference.png"
     ],
+    "redirects": [
+      {"regex": "^/index[.]php$", "destination": "/", "type": 301},
+      {"regex": "^/vredenburg-accommodation[.]php$", "destination": "/#accommodation", "type": 301},
+      {"regex": "^/vredenburg-self-catering[.]php$", "destination": "/#accommodation", "type": 301},
+      {"regex": "^/paternoster-guest-houses[.]php$", "destination": "/#contact", "type": 301},
+      {"regex": "^/vredenburg-guest-houses[.]php$", "destination": "/#contact", "type": 301},
+      {"regex": "^/paternoster-accommodation[.]php$", "destination": "/#booking", "type": 301},
+      {"regex": "^/sitemap[.]html$", "destination": "/sitemap.xml", "type": 301}
+    ],
     "rewrites": [
       {
-        "source": "/admin",
+        "regex": "^[/\\\\]admin([/\\\\].*)?$",
         "destination": "/admin/index.html"
-      },
-      {
-        "source": "/admin/**",
-        "destination": "/admin/index.html"
-      },
-      {
-        "source": "**",
-        "destination": "/index.html"
       }
     ],
     "headers": [
       {
-        "source": "/admin",
-        "headers": [
-          {
-            "key": "X-Robots-Tag",
-            "value": "noindex, nofollow"
-          }
-        ]
-      },
-      {
-        "source": "/admin/**",
+        "regex": "^[/\\\\]admin([/\\\\].*)?$",
         "headers": [
           {
             "key": "X-Robots-Tag",
