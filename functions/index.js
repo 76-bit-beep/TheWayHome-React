@@ -8,6 +8,7 @@ import {onCall, HttpsError} from 'firebase-functions/v2/https'
 import {env, versions} from 'node:process'
 import {LedgerError, requireValid, validate} from './ledger.js'
 import {execute} from './store.js'
+import {dateBlock} from './dateBlock.js'
 
 const projectId = 'demo-thewayhome'
 let localDb, reviewDb, productionDb
@@ -124,6 +125,7 @@ async function handle({auth,data}, mode) {
       requireValid(auth.token?.firebase?.sign_in_provider === 'password' && auth.token.aud === reviewProject(env),
         'Owner password login required','permission-denied')
     }
+    if (data.type==='dateBlock') return await dateBlock(database,data,auth.uid)
     if (['retryEmail','resendEmail'].includes(data.type)) return await emailAction(database,data,auth.uid)
     if (['readVat','vat','standard','period','removePeriod'].includes(data.type)) {
       return await changePricing(database, data, auth.uid)

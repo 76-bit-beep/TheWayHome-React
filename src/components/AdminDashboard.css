@@ -218,7 +218,17 @@
   border-radius: 7px;
 }
 .admin-links a:hover { background: #e2effc; }
-#add-manual { margin-left: auto; font-weight: bold; }
+.booking-toolbar { justify-content:flex-end; }
+.booking-toolbar button { font-weight:bold; min-height:44px; }
+.date-block { width:min(390px,92vw); max-height:90dvh; border:0; border-radius:14px; padding:22px; color:#082f6d; }
+.date-block::backdrop { background:#06295388; }
+.date-block h3 { margin:0 0 16px; }
+.date-block form,.date-block label { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); }
+.date-block input,.date-block textarea,.date-block button { font:inherit; border:1px solid #afcee6; border-radius:8px; padding:10px; min-height:44px; min-width:0; }
+.date-block button { background:#082f6d; color:white; cursor:pointer; font-weight:bold; }
+.date-block button:disabled { opacity:.55; }
+.date-block .back { background:#edf6ff; color:#082f6d; }
+.date-block .remove,.date-block [role=alert] { background:white; color:#962e28; }
 #add-manual:disabled { opacity: .6; }
 .pending-section h2, .confirmed-section h2, .due-section h2 { font-size: 18px; margin: 0 0 12px; }
 :is(.pending-section,.confirmed-section,.due-section) h2 { margin: -8px 0; }
@@ -266,5 +276,6 @@
   .admin-days button { min-height: 46px !important; }
   .also-pending { font-size: 0; }
   .also-pending::after { content: '+'; color: #8a4904; font-size: 14px; background: #fde68a; border-radius: 6px; padding: 1px 5px; }
-  #add-manual { width: 100%; }
+  .booking-toolbar button { flex:1; padding-inline:6px !important; }
+  #add-manual { flex:1.75; }
 }

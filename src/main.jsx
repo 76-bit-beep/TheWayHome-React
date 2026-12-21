@@ -16,6 +16,10 @@ const loadPage = async () => {
 
   createRoot(document.getElementById('root')).render(
     <StrictMode>
+      {import.meta.env.MODE==='owner-review' && <div style={{background:'#9d1c24',color:'white',textAlign:'center',
+        padding:'12px 6px',fontWeight:800,fontSize:'clamp(16px,3vw,21px)',position:'sticky',top:0,zIndex:100}}>
+        TEST ENVIRONMENT — NOT LIVE
+      </div>}
       <Page />
     </StrictMode>
   )

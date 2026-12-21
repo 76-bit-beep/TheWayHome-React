@@ -1,5 +1,6 @@
 
 export const getBookingState = (booking, now = Date.now()) => {
+  if (booking.status === 'blocked') return 'blocked'
   if (booking.status === 'confirmed') {
     return 'confirmed'
   }

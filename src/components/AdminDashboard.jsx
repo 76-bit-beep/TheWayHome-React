@@ -5,7 +5,8 @@ import Invoices from './Invoices.jsx'
 import {zar} from '../utils/zar.js'
 import './AdminDashboard.css'
 import {useEffect, useMemo, useState} from 'react'
-import {collection, doc, onSnapshot, deleteDoc} from 'firebase/firestore'
+import {collection, doc, onSnapshot, deleteDoc, query, where} from 'firebase/firestore'
+import DateBlock from './DateBlock.jsx'
 import {
   acceptBookingRequest,
   verifyBookingPrice,
@@ -116,7 +117,7 @@ function AgreedPriceDetails({account, archived}) {
     depositMet={remainingDeposit(account) === 0}/>
 }
 
-function BookingRow({booking, mirror, balances, setBalances, expanded, onToggle, notify, priceVerified, conflict, unavailable, children}) {
+function BookingRow({booking, mirror, balances, setBalances, expanded, onToggle, notify, priceVerified, conflict, closure, unavailable, children}) {
   const [attempt, retry] = useState(0)
   const key = accountKey(booking)
   const source = ['pending','declined'].includes(booking.status) ? 'bookingRequests' : 'bookings'
@@ -143,7 +144,7 @@ function BookingRow({booking, mirror, balances, setBalances, expanded, onToggle,
   const price = booking.agreedTotal ?? (booking.reconciledTotalCents != null ? booking.reconciledTotalCents / 100 : booking.quotedTotal)
   const status = booking.status
   const confirmationBlock = conflict
-    ? 'These dates conflict with an existing confirmed reservation. Arrange alternative dates or decline this request.'
+    ? 'These dates conflict with '+(closure?'blocked dates':'an existing confirmed reservation')+'. Arrange alternative dates or decline this request.'
     : unavailable ? 'Confirmation is disabled until availability can be verified.' : ''
 
   return (
@@ -459,8 +460,21 @@ function AdminDashboard() {
     }))
   }, [pendingBookings, currentSettings, currentSeasons])
 
-  const hasConflict = booking => isStayBlocked(activeBookings, booking.checkIn, booking.checkOut)
-  const availabilityUnknown = loading || !!error
+  const [blockEditor,setBlockEditor]=useState(null)
+  const [blocks,setBlocks]=useState(financeEnabled?null:[])
+  useEffect(()=>{
+    if(!financeEnabled)return
+    return onSnapshot(query(collection(db,'publicAvailability'),where('status','==','blocked')),
+      {includeMetadataChanges:true},snap=>{
+        const unique=new Map(snap.docs.map(d=>[d.data().blockId,d.data()]))
+        setBlocks(snap.metadata.fromCache?null:[...unique.values()])
+      },()=>setBlocks(null))
+  },[])
+  const unavailableStays=[...activeBookings,...(blocks??[])]
+  const blockAt=date=>blocks?.find(b=>b.checkIn<=date && date<b.checkOut)
+  const selectedBlock=blockAt(selectedDate)
+  const hasConflict = booking => isStayBlocked(unavailableStays, booking.checkIn, booking.checkOut)
+  const availabilityUnknown = loading || !!error || !blocks
 
   const getBookingsForDate = (date) => {
     return [...activeBookings, ...pendingBookings].filter((booking) => {
@@ -628,7 +642,7 @@ const handleDeleteReservation = async (booking) => {
           const cannotAccept = conflict || availabilityUnknown || processingRequestId !== null
           return (
             <BookingRow mirror={mirror} balances={balances} setBalances={setBalances} notify={handlePaymentNotice}
-  conflict={conflict} unavailable={availabilityUnknown}
+  conflict={conflict} closure={blocks && isStayBlocked(blocks,booking.checkIn,booking.checkOut)} unavailable={availabilityUnknown}
   priceVerified={Number.isFinite(verifiedPrices[booking.id]?.currentTotal)}
   key={`${mirror ? "due-" : ""}pending-${booking.id}`}
   booking={booking}
@@ -1022,8 +1036,8 @@ const handleDeleteReservation = async (booking) => {
     <main className="admin-page">
       {showManualReservation && <ManualReservation defaultBps={defaultBps}
         vatDirty={vatDirty} pricingVersion={currentSettings?.version}
-        bookings={activeBookings} pending={pendingBookings} today={todayKey}
-        availabilityError={loading || error}
+        bookings={unavailableStays} pending={pendingBookings} today={todayKey}
+        availabilityError={availabilityUnknown}
         onSaved={({bookingId, message}) => {
           closeManual()
           setExpandedBooking(bookingId ? 'confirmed-' + bookingId : null)
@@ -1053,7 +1067,18 @@ const handleDeleteReservation = async (booking) => {
           {ownerReview ? 'Owner review · TEST bookings and invoices only · No emails sent' : 'Local payment sandbox'} · {notice || (ownerReview ? 'Use sample data' : 'Emulator data only')}
         </>}
       </p>}
+      {blockEditor && <DateBlock block={blockEditor} close={()=>setBlockEditor(null)}
+        saved={date=>{
+          const [year,month]=date.split('-').map(Number)
+          const [currentYear,currentMonth]=todayKey.split('-').map(Number)
+          setMonthOffset((year-currentYear)*12+month-currentMonth)
+          setBlockEditor(null)
+          setSelectedDate(date)
+          setShowCalendar(true)
+        }}/> }
       <div className="booking-toolbar">
+        {financeEnabled && <button type="button" style={styles.button} disabled={availabilityUnknown}
+          onClick={()=>setBlockEditor({})}>Block Dates</button>}
         <button id="add-manual" type="button" style={styles.button}
           disabled={vatDirty || (financeEnabled && !defaultBps)}
           onClick={() => {
@@ -1170,11 +1195,12 @@ const handleDeleteReservation = async (booking) => {
             })
 
             const pending = reservations.some(booking => booking.status === 'pending')
-            const unknown = loading || requestsLoading || Boolean(error || requestsError)
+            const blocked=blockAt(date)
+            const unknown = availabilityUnknown || requestsLoading || Boolean(requestsError)
             const isPast = date < todayKey
             const isToday = date === todayKey
 
-            const background = isPast
+            const background = blocked ? '#aeb8c4' : isPast
               ? '#eeeeee'
               : confirmed
                 ? '#fecaca'
@@ -1193,7 +1219,7 @@ const handleDeleteReservation = async (booking) => {
                 aria-pressed={selectedDate === date}
                 aria-current={isToday ? 'date' : undefined}
                 aria-label={`${formatDate(date)}, ${
-                  dayStatus
+                  blocked?'blocked'+(pending?' and pending request':''):dayStatus
                 }`}
                 style={{
                   ...styles.day,
@@ -1210,7 +1236,7 @@ const handleDeleteReservation = async (booking) => {
                 }}
               >
                 {day}
-                {confirmed && pending && <span className="also-pending">+ Pending</span>}
+                {(confirmed || blocked) && pending && <span className="also-pending">+ Pending</span>}
               </button>
             )
           })}
@@ -1226,6 +1252,7 @@ const handleDeleteReservation = async (booking) => {
           {[
             ['#dcfce7', 'Available'],
             ['#fecaca', 'Confirmed'],
+            ['#aeb8c4', 'Blocked'],
             ['#fde68a', 'Pending']
           ].map(([color, label]) => (
             <span key={label} style={{display:'inline-flex', alignItems:'center', gap:'6px'}}>
@@ -1243,9 +1270,11 @@ const handleDeleteReservation = async (booking) => {
             borderRadius: '8px'
           }}>
             <h3>{formatDate(selectedDate)}</h3>
+            {selectedBlock && <p>Blocked from {formatDate(selectedBlock.checkIn)} · Available again {formatDate(selectedBlock.checkOut)}{' '}
+              <button type="button" style={styles.button} onClick={()=>setBlockEditor(selectedBlock)}>View / Edit Block</button></p>}
 
             {selectedBookings.length === 0 ? (
-              <p>{loading || requestsLoading || error || requestsError ? 'Calendar data is not fully available.' : 'No reservations or pending requests for this date.'}</p>
+              !selectedBlock && <p>{availabilityUnknown || requestsLoading || error || requestsError ? 'Calendar data is not fully available.' : 'No reservations or pending requests for this date.'}</p>
             ) : (
               selectedBookings.map((booking) => (
                 <div key={`${booking.status}-${booking.id}`}>

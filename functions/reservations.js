@@ -6,7 +6,7 @@ import {requireValid} from './ledger.js'
 
 // Same UTC, check-out exclusive convention as the customer calendar.
 
-export const getBookedNights = (checkIn, checkOut) => {
+export const getBookedNights = (checkIn, checkOut, limit = 30) => {
   const datePattern = /^\d{4}-\d{2}-\d{2}$/
 
   if (
@@ -35,8 +35,8 @@ export const getBookedNights = (checkIn, checkOut) => {
     (end.getTime() - current.getTime()) / 86400000
   )
 
-  if (stayNights > 30) {
-    requireValid(false, 'Maximum booking duration is 30 nights')
+  if (stayNights > limit) {
+    requireValid(false, 'Maximum booking duration is '+limit+' nights')
   }
 
   const nights = []
@@ -76,6 +76,11 @@ export async function checkRequestConflict(tx, db, request, expected) {
     return
   }
   const owner = occupied?.data()
+  if (owner?.status==='blocked' && owner.blockId) {
+    const block=(await tx.get(db.doc('dateBlocks/'+owner.blockId))).data()
+    check(block && block.checkIn<=occupied.id && occupied.id<block.checkOut,'Block changed. Refresh availability.')
+    return
+  }
   check(owner?.status === 'confirmed' && owner.bookingId, 'Conflict changed. Review availability before declining.')
   const stay = (await tx.get(db.collection('bookings').doc(owner.bookingId))).data()
   check(stay?.status === 'confirmed' && stay.checkIn <= occupied.id && occupied.id < stay.checkOut,

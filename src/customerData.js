@@ -23,7 +23,7 @@ export function watchPricing(refresh, fail) {
 
 const availability = () => collection(db, 'publicAvailability')
 const confirmed = snapshot => new Set(snapshot.docs
-  .filter(item => item.data().status === 'confirmed').map(item => item.id))
+  .filter(item => ['confirmed','blocked'].includes(item.data().status)).map(item => item.id))
 
 export function watchAvailability(update, fail, homepage = false) {
   if (homepage) return onSnapshot(availability(), {includeMetadataChanges:true}, snapshot =>

@@ -98,7 +98,9 @@ try {
     const toolbar=await admin.locator('.booking-toolbar').boundingBox()
     const add=await admin.locator('#add-manual').boundingBox()
     assert.ok(Math.abs(toolbar.x+toolbar.width-add.x-add.width)<1)
-    assert.ok(width===375 ? add.width===toolbar.width : add.width>220 && add.width<250)
+    const block=await admin.getByRole('button',{name:'Block Dates'}).boundingBox()
+    assert.ok(block.x+block.width<=add.x && Math.abs(block.y-add.y)<5)
+    assert.ok(width===375 ? add.width>block.width : add.width>220 && add.width<250)
     assert.ok(await admin.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
     if(process.env.TWH_SCREENSHOTS) await admin.screenshot({path:process.env.TWH_SCREENSHOTS+'/dashboard-'+width+'.png',fullPage:true})
   }

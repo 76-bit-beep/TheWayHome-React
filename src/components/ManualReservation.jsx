@@ -244,7 +244,7 @@ function ManualReservation({defaultBps, vatDirty, pricingVersion, bookings, pend
             </label>
           </div>
           {availabilityError && <p role="alert">Waiting for availability. Check your connection before booking.</p>}
-          {conflict && <p role="alert">These dates overlap a confirmed stay. Choose different dates.</p>}
+          {conflict && <p role="alert">These dates overlap a confirmed stay or blocked dates. Choose different dates.</p>}
           {form.checkIn && form.checkIn < today && <p role="alert">Choose today or a later arrival.</p>}
           {form.checkOut && form.checkOut <= form.checkIn && <p role="alert">Check-out must be after check-in.</p>}
           <div className="guest-stepper" role="group" aria-label="Guests">
