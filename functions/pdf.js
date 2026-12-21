@@ -2,9 +2,10 @@ import {PDFDocument,StandardFonts,rgb,PageSizes} from 'pdf-lib'
 import {longDate,money} from './format.js'
 import {paymentHistory} from './paymentHistory.js'
 
-const olive=rgb(.20,.26,.17), sage=rgb(.34,.40,.28), ink=rgb(.17,.18,.15)
-const cream=rgb(1,.994,.975), sand=rgb(.946,.925,.864), gold=rgb(.83,.74,.54)
-const rust=rgb(.54,.25,.14), white=rgb(1,1,1)
+const navy=rgb(8/255,47/255,109/255), mutedBlue=rgb(54/255,89/255,125/255)
+const ink=rgb(20/255,43/255,70/255), white=rgb(1,1,1)
+const softBlue=rgb(237/255,246/255,1), divider=rgb(131/255,189/255,232/255)
+const accent=rgb(7/255,91/255,158/255)
 const [width,height]=PageSizes.A4
 const left=38,right=width-left,span=right-left
 
@@ -66,28 +67,28 @@ export async function renderPdf(data) {
   const floor=70+footer.length*12
   function next() {
     page=pdf.addPage(PageSizes.A4)
-    box(0,height,width,height,cream)
-    box(0,height,width,88,olive)
-    box(0,height-88,width,2,gold)
+    box(0,height,width,height,white)
+    box(0,height,width,88,navy)
+    box(0,height-88,width,2,divider)
     text(b.name,left,794,27,serif,white,'left',245)
-    text('Self-Catering \u00b7 Vredenburg',left,773,12,italic,sand)
+    text('Self-Catering \u00b7 Vredenburg',left,773,12,italic,softBlue)
     text(title,right,800,21,serif,white,'right',258)
-    text(refund?.reference ?? reference+'   /   v'+data.version,right,778,11,bold,sand,'right',258)
-    text('Issued '+longDate(issued),left,728,10.5,regular,sage)
-    text(status,right,728,12,bold,olive,'right')
-    box(left,716,span,1,gold)
-    box(left,floor-10,span,.8,gold)
-    text('Thank you for choosing our home away from home.',width/2,floor-31,14,italic,olive,'center')
-    footer.forEach((s,i)=>text(s,width/2,floor-48-i*12,9.5,regular,sage,'center'))
+    text(refund?.reference ?? reference+'   /   v'+data.version,right,778,11,bold,softBlue,'right',258)
+    text('Issued '+longDate(issued),left,728,10.5,regular,mutedBlue)
+    text(status,right,728,12,bold,navy,'right')
+    box(left,716,span,1,divider)
+    box(left,floor-10,span,.8,divider)
+    text('Thank you for choosing our home away from home.',width/2,floor-31,14,italic,navy,'center')
+    footer.forEach((s,i)=>text(s,width/2,floor-48-i*12,9.5,regular,mutedBlue,'center'))
     text(data.sample?'FICTIONAL SAMPLE  /  NOT FOR PAYMENT':data.ownerReview?'OWNER REVIEW  /  TEST ONLY':
-      'Payment record  /  Not a tax invoice',left,18,8,bold,sage)
-    text('Page '+pdf.getPageCount(),right,18,9,regular,sage,'right')
+      'Payment record  /  Not a tax invoice',left,18,8,bold,mutedBlue)
+    text('Page '+pdf.getPageCount(),right,18,9,regular,mutedBlue,'right')
     y=688
   }
   function room(h) {if(y-h<floor)next()}
   function heading(label,space=50) {
     room(space)
-    text(label,left,y,17,serif,olive)
+    text(label,left,y,17,serif,navy)
     y-=20
   }
   function detail(value) {
@@ -102,7 +103,7 @@ export async function renderPdf(data) {
   const nights=(Date.parse(data.checkOut)-Date.parse(data.checkIn))/86400000
   const stay=['The Cottage',data.guests && data.guests+' guest'+(data.guests===1?'':'s'),nights && nights+' night'+(nights===1?'':'s')]
   text(stay.filter(Boolean).join('    /    '),left,y,11,bold)
-  text('Booking '+(data.bookingId || reference),right,y,10,regular,sage,'right',265)
+  text('Booking '+(data.bookingId || reference),right,y,10,regular,mutedBlue,'right',265)
   y-=23
   text('Check-in   '+longDate(data.checkIn),left,y)
   text('Check-out   '+longDate(data.checkOut),left+270,y)
@@ -119,87 +120,67 @@ export async function renderPdf(data) {
     detail('Reason: '+refund.reason)
   }
   y-=24
-  const charges=[],payments=[]
-  const quoted=data.quotedTotalCents ?? total
-  charges.push(['Accommodation',quoted])
-  if(quoted!==total)charges.push([quoted>total?'Agreed discount':'Price adjustment',total-quoted])
-  charges.push(['Agreed price',total])
-  if(a?.enabled)charges.push(['Excluding VAT',a.netCents],['VAT '+a.bps/100+'% ('+a.method+')',a.vatCents])
-  if(data.previousTotalCents!=null && data.previousTotalCents!==total)charges.push(['Previously agreed',data.previousTotalCents])
-  const entries=paymentHistory(data)
-  let deposit=0,additional=0,reversals=0
-  for(const entry of entries) {
-    if(entry.amountCents>0) {
-      const part=Math.max(0,entry.depositChange || 0)
-      deposit+=part
-      additional+=entry.amountCents-part
-    } else if(entry.type!=='refund')reversals+=entry.amountCents
-  }
-  if(data.previousDepositCents!=null && data.previousDepositCents!==data.requiredDepositCents)
-    payments.push(['Previous requirement',data.previousDepositCents])
-  if(data.requiredDepositCents!=null)payments.push(['Deposit required',data.requiredDepositCents])
-  payments.push(['Deposit received',deposit],['Additional payments',additional])
-  if(data.totalRefundedCents)payments.push(['Refunds',-data.totalRefundedCents])
-  if(reversals)payments.push(['Reversals',reversals])
-  if(refund) {
-    payments.length=0
-    payments.push(['Original payments',net+data.totalRefundedCents],['Previous refunds',-refund.previousCents],
-      ['Current refund',-refund.amountCents],['Total refunded',data.totalRefundedCents])
-    if(a?.enabled) {
-      // Round the cumulative gross credit so split refunds retain the original VAT rounding.
-      const vat=gross=>Math.round(gross*a.bps/(10000+a.bps))
-      const credit=vat(data.totalRefundedCents)-vat(refund.previousCents)
-      payments.push(['Refund excluding VAT',refund.amountCents-credit],['VAT in refund',credit])
-    }
-  }
-  const rows=Math.max(charges.length,payments.length)
-  room(128+rows*21)
-  text('Accommodation charges',left,y,16,serif,olive)
-  text('Payments',left+270,y,16,serif,olive)
-  y-=25
-  function amount(label,cents,x,at,strong=false) {
+  function amount(label,cents,strong=false) {
+    room(21)
     const font=strong?bold:regular
-    text(label,x,at,10.5,font,ink,'left',145)
-    text(money(cents),x+span-270,at,11,font,cents<0?rust:ink,'right',99)
+    text(label,left+6,y,12,font,navy)
+    text(money(cents),right-6,y,12,font,cents<0?accent:ink,'right')
+    y-=21
   }
-  for(const [items,x] of [[charges,left],[payments,left+270]]) {
-    items.forEach(([label,cents],i)=>amount(label,cents,x,y-21*i))
+  room(a?.enabled?145:103)
+  if(a?.enabled) {
+    amount('Excluding VAT',a.netCents)
+    amount('VAT '+a.bps/100+'% ('+a.method+')',a.vatCents)
   }
-  y-=21*rows
-  box(left,y+7,span,.65,gold)
+  amount('Total Accommodation Cost',total,true)
   y-=10
-  amount('Total accommodation cost',total,left,y,true)
-  amount(refund?'Net amount retained':'Total net payments received',net,left+270,y,true)
-  y-=12
-  box(left,y,span,36,sand)
-  text(refund?'Amount refunded':data.cancelled?'Cancelled stay - ledger balance':'Outstanding balance',left+12,y-23,13,bold,olive)
-  text(money(refund?refund.amountCents:due),right-12,y-24,17,bold,olive,'right')
-  y-=52
-  if(!refund && due>0 && deadline && !data.cancelled)detail('Balance due '+longDate(deadline)+'    /    Payment reference '+reference)
-  y-=20
+  const entries=paymentHistory(data)
+  const labels={'Full payment':'Full Payment','Final payment':'Final Payment',
+    'Deposit received':'Deposit','Additional payment':'Part Payment'}
   function table(continued=false) {
     heading('Payment history'+(continued?' (continued)':''),68)
-    box(left,y+10,span,19,sand)
+    box(left,y+10,span,19,softBlue)
     for(const [label,x] of [['DATE',left+6],['TRANSACTION',left+112],['METHOD',left+305],['AMOUNT',right-6]]) {
-      text(label,x,y-3,9,bold,olive,label==='AMOUNT'?'right':'left')
+      text(label,x,y-3,9,bold,navy,label==='AMOUNT'?'right':'left')
     }
     y-=24
   }
   table()
   for(const entry of entries) {
-    const description=wrap(entry.label+(entry.reversed?' (reversed)':''),185,10.5)
+    const label=labels[entry.label] ?? entry.label
+    const description=wrap(label+(entry.reversed?' (reversed)':''),185,10.5)
     if(entry.reference)description.push(...wrap(entry.reference,185,10.5))
     const method=wrap(entry.method || '-',102,10.5)
     const count=Math.max(description.length,method.length)
     if(y-count*14-14<floor){next();table(true)}
     text(longDate(entry.day)||'Unknown',left+6,y,10,regular,ink,'left',101)
-    description.forEach((line,i)=>text(line,left+112,y-i*14,10.5,regular,i?sage:ink))
+    description.forEach((line,i)=>text(line,left+112,y-i*14,10.5,regular,i?mutedBlue:ink))
     method.forEach((line,i)=>text(line,left+305,y-i*14,10.5))
-    text(money(entry.amountCents),right-6,y,10.5,bold,entry.amountCents<0?rust:ink,'right',96)
+    text(money(entry.amountCents),right-6,y,10.5,bold,entry.amountCents<0?accent:ink,'right',96)
     y-=count*14+14
-    box(left,y+16,span,.45,gold)
+    box(left,y+16,span,.45,divider)
   }
   if(!entries.length)detail('No payments recorded.')
+  room(refund?(a?.enabled?195:153):105)
+  y-=8
+  if(refund) {
+    amount('Total Paid',net+data.totalRefundedCents,true)
+    amount('Previous refunds',refund.previousCents)
+    amount('Current refund',refund.amountCents)
+    amount('Total refunded',data.totalRefundedCents,true)
+    if(a?.enabled) {
+      // Round the cumulative gross credit so split refunds retain the original VAT rounding.
+      const vat=gross=>Math.round(gross*a.bps/(10000+a.bps))
+      const credit=vat(data.totalRefundedCents)-vat(refund.previousCents)
+      amount('Refund excluding VAT',refund.amountCents-credit)
+      amount('VAT in refund',credit)
+    }
+  } else amount('Total Paid',net,true)
+  box(left,y+6,span,36,softBlue)
+  text(refund || data.cancelled?'Net Amount Retained':'Outstanding Balance',left+12,y-17,13,bold,navy)
+  text(money(refund || data.cancelled?net:due),right-12,y-18,17,bold,navy,'right')
+  y-=50
+  if(!refund && due>0 && deadline && !data.cancelled)detail('Balance due '+longDate(deadline)+'    /    Payment reference '+reference)
   if(!refund && due>0 && !data.cancelled && ((b.bank && b.number) || b.instructions?.trim())) {
     y-=10
     heading('Payment instructions',75)
