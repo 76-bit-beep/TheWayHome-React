@@ -1067,7 +1067,7 @@ const handleDeleteReservation = async (booking) => {
           {ownerReview ? 'Owner review · TEST bookings and invoices only · No emails sent' : 'Local payment sandbox'} · {notice || (ownerReview ? 'Use sample data' : 'Emulator data only')}
         </>}
       </p>}
-      {blockEditor && <DateBlock block={blockEditor} close={()=>setBlockEditor(null)}
+      {blockEditor && <DateBlock block={blockEditor} blocks={availabilityUnknown?[]:blocks} close={()=>setBlockEditor(null)}
         saved={date=>{
           const [year,month]=date.split('-').map(Number)
           const [currentYear,currentMonth]=todayKey.split('-').map(Number)
@@ -1079,6 +1079,8 @@ const handleDeleteReservation = async (booking) => {
       <div className="booking-toolbar">
         {financeEnabled && <button type="button" style={styles.button} disabled={availabilityUnknown}
           onClick={()=>setBlockEditor({})}>Block Dates</button>}
+        {financeEnabled && <button type="button" style={styles.button} disabled={availabilityUnknown || !blocks?.length}
+          onClick={()=>setBlockEditor({unblock:true})}>Unblock Dates</button>}
         <button id="add-manual" type="button" style={styles.button}
           disabled={vatDirty || (financeEnabled && !defaultBps)}
           onClick={() => {
