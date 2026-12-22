@@ -220,6 +220,15 @@
 .admin-links a:hover { background: #e2effc; }
 .booking-toolbar { justify-content:flex-end; }
 .booking-toolbar button { font-weight:bold; min-height:44px; }
+.booking-toolbar .date-action {
+  border:0; border-radius:7px; padding:10px 16px; cursor:pointer; color:white;
+}
+.booking-toolbar .block-dates { background:#945400; }
+.booking-toolbar .block-dates:enabled:hover { background:#754100; }
+.booking-toolbar .unblock-dates { background:#166534; }
+.booking-toolbar .unblock-dates:enabled:hover { background:#104b28; }
+.booking-toolbar .date-action:focus-visible { outline:3px solid #082f6d; outline-offset:2px; }
+.booking-toolbar .date-action:disabled { opacity:1; background:#e2e8f0; color:#475569; }
 .date-block { width:min(390px,92vw); max-height:90dvh; border:0; border-radius:14px; padding:22px; color:#082f6d; }
 .date-block::backdrop { background:#06295388; }
 .date-block h3 { margin:0 0 16px; }

@@ -1077,9 +1077,9 @@ const handleDeleteReservation = async (booking) => {
           setShowCalendar(true)
         }}/> }
       <div className="booking-toolbar">
-        {financeEnabled && <button type="button" style={styles.button} disabled={availabilityUnknown}
+        {financeEnabled && <button type="button" className="date-action block-dates" disabled={availabilityUnknown}
           onClick={()=>setBlockEditor({})}>Block Dates</button>}
-        {financeEnabled && <button type="button" style={styles.button} disabled={availabilityUnknown || !blocks?.length}
+        {financeEnabled && <button type="button" className="date-action unblock-dates" disabled={availabilityUnknown || !blocks?.length}
           onClick={()=>setBlockEditor({unblock:true})}>Unblock Dates</button>}
         <button id="add-manual" type="button" style={styles.button}
           disabled={vatDirty || (financeEnabled && !defaultBps)}

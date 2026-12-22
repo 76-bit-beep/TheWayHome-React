@@ -17,3 +17,7 @@ No physical phone, Node 22, live environment or full regression suite tested. No
 ## Rollback
 
 Before merge, leave the feature branch unmerged. If integrated later, revert the UI/test change through review. No database migration or lock edits are required. Reverting code does not restore dates intentionally released by an administrator.
+
+## 22 December 2026 colour adjustment
+
+From 4b0e0f1, changed only the two date button classes and scoped styles. Chrome on demo-thewayhome showed white labels on amber (5.95:1) and green (7.13:1), darker hover (8.36:1 and 10.20:1), neutral disabled (6.15:1) and a 3px keyboard focus outline on both. Disabled state simulated in the test DOM. At 1440, 375 and 320 CSS pixels all three controls fit with 44px height. Inspected desktop and 320px toolbar captures. Reopened the synthetic owner review. No transaction or full suite rerun for this style change. Revert this follow-up commit alone to restore the previous colours.
